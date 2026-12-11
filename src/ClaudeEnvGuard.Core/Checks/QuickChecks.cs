@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -828,6 +829,175 @@ namespace ClaudeEnvGuard.Core.Checks
                     Detail = ex.Message
                 };
             }
+        }
+    }
+
+    public sealed class ClaudeCliConfigCheck : IEnvCheck
+    {
+        public string Id => "claude_cli_config";
+        public string Title => "Claude Code CLI 配置洁净度（反代/中转残留）";
+        public CheckCategory Category => CheckCategory.IpAndEnv;
+
+        public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
+        {
+            var envBaseUrl = Environment.GetEnvironmentVariable("ANTHROPIC_BASE_URL")?.Trim();
+            var settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "settings.json");
+
+            string? rawSettings = null;
+            if (File.Exists(settingsPath))
+            {
+                try
+                {
+                    using var fs = new FileStream(settingsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var sr = new StreamReader(fs);
+                    rawSettings = sr.ReadToEnd();
+                }
+                catch { }
+            }
+
+            var parsed = EnvParsers.ParseClaudeSettingsJson(rawSettings);
+            var issues = new List<string>();
+
+            if (!EnvParsers.IsOfficialAnthropicBaseUrl(envBaseUrl))
+                issues.Add($"环境变量 ANTHROPIC_BASE_URL 指向非官方地址 ({envBaseUrl})");
+
+            if (!EnvParsers.IsOfficialAnthropicBaseUrl(parsed.SettingsBaseUrl))
+                issues.Add($"settings.json 中 ANTHROPIC_BASE_URL 指向非官方地址 ({parsed.SettingsBaseUrl})");
+
+            if (parsed.SettingsProxyEntries.Count > 0)
+                issues.Add($"settings.json 配有独立代理 ({string.Join(", ", parsed.SettingsProxyEntries)})");
+
+            var detail = $"环境变量 ANTHROPIC_BASE_URL：{envBaseUrl ?? "(未设置，走官方默认)"}\n"
+                       + $"配置文件：{settingsPath}（{(parsed.SettingsFileFound ? "已存在" : "未找到")}）\n"
+                       + $"settings.json ANTHROPIC_BASE_URL：{parsed.SettingsBaseUrl ?? "(未设置)"}\n"
+                       + $"settings.json 代理项：{(parsed.SettingsProxyEntries.Count > 0 ? string.Join("; ", parsed.SettingsProxyEntries) : "(无)")}\n"
+                       + "注：本检查仅核验端点 URL 与代理字段，不读取任何 API Key 或 Token 密文。";
+
+            if (issues.Count > 0)
+            {
+                return Task.FromResult(new CheckItemResult
+                {
+                    Id = Id,
+                    Title = Title,
+                    Category = Category,
+                    Status = CheckStatus.Warn,
+                    Summary = string.Join(" · ", issues),
+                    Detail = detail
+                });
+            }
+
+            return Task.FromResult(new CheckItemResult
+            {
+                Id = Id,
+                Title = Title,
+                Category = Category,
+                Status = CheckStatus.Ok,
+                Summary = "未发现第三方中转 ANTHROPIC_BASE_URL 或冲突代理配置",
+                Detail = detail
+            });
+        }
+    }
+
+    public sealed class UdpRelayHealthCheck : IEnvCheck
+    {
+        public string Id => "udp_relay";
+        public string Title => "代理节点 UDP 转发健康度（QUIC / STUN）";
+        public CheckCategory Category => CheckCategory.IpAndEnv;
+
+        public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
+        {
+            var targets = new[]
+            {
+                (Host: "stun.cloudflare.com", Port: 3478),
+                (Host: "stun.l.google.com", Port: 19302)
+            };
+
+            string? lastError = null;
+            foreach (var (host, port) in targets)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var (mappedIp, rttMs) = await ProbeStunAsync(host, port, cancellationToken).ConfigureAwait(false);
+                    if (string.IsNullOrWhiteSpace(mappedIp))
+                    {
+                        lastError = $"{host}:{port} 返回无法解析的 STUN 响应";
+                        continue;
+                    }
+
+                    var detail = $"探测服务器：{host}:{port}\nUDP 反射出口 IP：{mappedIp}\nTCP 代理出口 IP：{context.ExitIp ?? "(未知)"}\nUDP 往返耗时：{rttMs} ms";
+
+                    if (!string.IsNullOrWhiteSpace(context.ExitIp)
+                        && !string.Equals(mappedIp, context.ExitIp, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new CheckItemResult
+                        {
+                            Id = Id,
+                            Title = Title,
+                            Category = Category,
+                            Status = CheckStatus.Fail,
+                            Summary = $"UDP 出口 ({mappedIp}) 与代理 TCP 出口 ({context.ExitIp}) 不一致，存在 UDP 泄露风险！",
+                            Detail = detail + "\n提示：请检查代理节点是否开启 UDP 转发，以及 Clash TUN 严格路由是否生效。"
+                        };
+                    }
+
+                    return new CheckItemResult
+                    {
+                        Id = Id,
+                        Title = Title,
+                        Category = Category,
+                        Status = CheckStatus.Ok,
+                        Summary = $"UDP 转发畅通 · 反射 IP={mappedIp}（与出口一致）· 耗时 {rttMs} ms",
+                        Detail = detail
+                    };
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    lastError = $"{host}:{port} ({ex.Message})";
+                }
+            }
+
+            return new CheckItemResult
+            {
+                Id = Id,
+                Title = Title,
+                Category = Category,
+                Status = CheckStatus.Warn,
+                Summary = "UDP STUN 探测超时（节点可能未开启 UDP 转发，可能影响 Chrome QUIC/WebRTC）",
+                Detail = $"已依次探测 stun.cloudflare.com:3478 与 stun.l.google.com:19302。\n最后错误：{lastError}"
+            };
+        }
+
+        private static async Task<(string? MappedIp, long RttMs)> ProbeStunAsync(string host, int port, CancellationToken ct)
+        {
+            using var udp = new UdpClient(AddressFamily.InterNetwork);
+            var req = new byte[20];
+            req[0] = 0x00; req[1] = 0x01; // Binding Request
+            req[4] = 0x21; req[5] = 0x12; req[6] = 0xA4; req[7] = 0x42; // Magic Cookie
+            var txId = new byte[12];
+            RandomNumberGenerator.Fill(txId);
+            Buffer.BlockCopy(txId, 0, req, 8, 12);
+
+            var sw = Stopwatch.StartNew();
+            var sendTask = udp.SendAsync(req, req.Length, host, port);
+            var sendTimeout = Task.Delay(TimeSpan.FromSeconds(4), ct);
+            if (await Task.WhenAny(sendTask, sendTimeout).ConfigureAwait(false) != sendTask)
+                throw new TimeoutException("STUN send timeout");
+            await sendTask.ConfigureAwait(false);
+
+            var recvTask = udp.ReceiveAsync();
+            var recvTimeout = Task.Delay(TimeSpan.FromSeconds(4), ct);
+            if (await Task.WhenAny(recvTask, recvTimeout).ConfigureAwait(false) != recvTask)
+                throw new TimeoutException("STUN receive timeout");
+            var result = await recvTask.ConfigureAwait(false);
+            sw.Stop();
+
+            var ip = EnvParsers.ParseStunMappedIpv4(result.Buffer, txId);
+            return (ip, sw.ElapsedMilliseconds);
         }
     }
 }

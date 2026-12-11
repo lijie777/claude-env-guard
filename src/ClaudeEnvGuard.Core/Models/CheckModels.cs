@@ -117,4 +117,11 @@ namespace ClaudeEnvGuard.Core.Models
         public List<string> DnsLines { get; init; } = new();
         public List<string> ChinaDnsLines { get; init; } = new();
     }
+
+    public sealed class ClaudeCliConfigSummary
+    {
+        public bool SettingsFileFound { get; init; }
+        public string? SettingsBaseUrl { get; init; }
+        public List<string> SettingsProxyEntries { get; init; } = new();
+    }
 }

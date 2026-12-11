@@ -40,7 +40,7 @@
 
 - **极简原生单文件**：基于 `.NET 5.0-windows` WPF 构建，**零第三方 NuGet 依赖**，发布为单文件 `ClaudeEnvGuard.exe`（仅 ~240 KB），启动不到 0.3 秒。
 - **两档体检体验**：
-  - **启动自动快速体检（并发执行，约 5～12 秒）**：11 项系统与网络指标并行探测，完成一项立刻刷新卡片。
+  - **启动自动快速体检（并发执行，约 5～12 秒）**：13 项系统与网络指标并行探测，完成一项立刻刷新卡片。
   - **按需 WebRTC 深度检测（约 10～12 秒）**：直接驱动本机已安装的 Chrome / Edge 无头实例（原生 `ClientWebSocket` CDP 协议，无需 Playwright 或 Electron），实测 `https://ipleak.net` 的真实 WebRTC mDNS/公网 IP 与浏览器端 DNS 列表，结束后自动销毁无头进程树与临时目录。
 - **白名单可逆一键修复**：默认以**普通权限**启动（不弹烦人的 UAC 窗口）；仅点击需要管理员权限的修复按钮时按需触发单次 UAC 提权，所有修复项均经过系统白名单校验且完全可逆。
 - **现代深色仪表盘 + 红线门控启动条**：按「红线防泄露」「IP 信誉与环境一致性」「本地兼容项」三组分层展示；体检完成且 **0 红线失败** 后，顶部自动解锁翠绿色 **「打开 claude.ai」** 与 **「启动 Claude Code CLI」** 按钮（有高风险红项时自动锁定防误触）。点击任意卡片可展开/复制完整原始明细，支持一键复制纯文本诊断报告。
@@ -63,6 +63,8 @@
 | **IP 与环境** | **系统时区与节点一致性** | 对比本机当前 UTC 偏移（含夏令时）与节点 `offset` | 差值 `0` 小时 → `通过`；非 `0` → `提示`（显示相差小时数，支持一键同步） |
 | **IP 与环境** | **多端出口一致性** | 检查 `HKCU\...\Internet Settings\ProxyEnable` 与 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` | 均关闭/未设置 → `通过`；存在系统代理开关或代理环境变量 → `提示` |
 | **IP 与环境** | **Chrome 安全 DNS、语言、定位与代理配置** | 只读解析 Chrome `Local State`（`dns_over_https`）与 `Default\Preferences`（`intl.accept_languages`、`profile.content_settings.exceptions.geolocation`、`proxy`） | 无国内 DoH、无代理覆盖、首选语言为英文（如 `en-US`）且未对 `claude.ai`/`anthropic.com` 开启定位授权 → `通过`；任一项异常 → `提示` |
+| **IP 与环境** | **Claude Code CLI 配置洁净度** | 只读检查环境变量与 `~/.claude/settings.json` 中的 `ANTHROPIC_BASE_URL` 与代理设置（不读取任何密钥/Token） | 未发现第三方中转 `ANTHROPIC_BASE_URL` 或冲突代理 → `通过`；指向非 `api.anthropic.com` 或含冲突代理 → `提示` |
+| **IP 与环境** | **代理节点 UDP 转发健康度（QUIC / STUN）** | 原生发送 20 字节 RFC 5389 STUN 探测至 `stun.cloudflare.com:3478`（回退 Google STUN），核验 UDP 连通性与反射 IP | UDP 畅通且反射 IP 与代理 TCP 出口一致 → `通过`；UDP 超时不通 → `提示`；UDP 反射 IP 与 TCP 出口不一致 → `高风险`（存在 UDP 泄露） |
 | **本地兼容** | **公司内网域名兼容检查** | 对 `appsettings.json` 中的 `InternalHost` 做 4 秒超时 DNS 解析 | 解析到 RFC1918 私网 IP（`10.*`/`172.16-31.*`/`192.168.*`）→ `通过`；未配置则跳过 |
 
 ### 2. 深度浏览器检测（按需点击触发）
@@ -230,7 +232,7 @@ claude-env-guard/
 
 ## 运行测试
 
-### 1. 离线单元测试（33 项断言，秒级完成）
+### 1. 离线单元测试（47 项断言，秒级完成）
 
 覆盖 Cloudflare Trace 解析、不支持地区判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释与 `strict-route`、Chrome DoH 识别、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、配置加载与报告生成：
 

@@ -405,5 +405,98 @@ namespace ClaudeEnvGuard.Core.Parsers
 
             return report;
         }
+
+        public static ClaudeCliConfigSummary ParseClaudeSettingsJson(string? settingsJson)
+        {
+            if (string.IsNullOrWhiteSpace(settingsJson))
+                return new ClaudeCliConfigSummary { SettingsFileFound = false };
+
+            string? baseUrl = null;
+            var proxies = new List<string>();
+            try
+            {
+                using var doc = JsonDocument.Parse(settingsJson);
+                if (doc.RootElement.TryGetProperty("env", out var envEl) && envEl.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in envEl.EnumerateObject())
+                    {
+                        if (prop.Value.ValueKind != JsonValueKind.String) continue;
+                        var val = prop.Value.GetString()?.Trim();
+                        if (string.IsNullOrWhiteSpace(val)) continue;
+
+                        if (prop.Name.Equals("ANTHROPIC_BASE_URL", StringComparison.OrdinalIgnoreCase))
+                        {
+                            baseUrl = val;
+                        }
+                        else if (prop.Name.Equals("HTTP_PROXY", StringComparison.OrdinalIgnoreCase)
+                            || prop.Name.Equals("HTTPS_PROXY", StringComparison.OrdinalIgnoreCase)
+                            || prop.Name.Equals("ALL_PROXY", StringComparison.OrdinalIgnoreCase))
+                        {
+                            proxies.Add($"{prop.Name}={val}");
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return new ClaudeCliConfigSummary
+            {
+                SettingsFileFound = true,
+                SettingsBaseUrl = baseUrl,
+                SettingsProxyEntries = proxies
+            };
+        }
+
+        public static bool IsOfficialAnthropicBaseUrl(string? baseUrl)
+        {
+            if (string.IsNullOrWhiteSpace(baseUrl)) return true;
+            if (!Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var uri)) return false;
+            return uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)
+                && uri.Host.Equals("api.anthropic.com", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string? ParseStunMappedIpv4(byte[]? response, byte[]? expectedTxId)
+        {
+            if (response == null || response.Length < 20) return null;
+            // Binding Success Response (0x0101) + RFC 5389 Magic Cookie (0x2112A442)
+            if (response[0] != 0x01 || response[1] != 0x01) return null;
+            if (response[4] != 0x21 || response[5] != 0x12 || response[6] != 0xA4 || response[7] != 0x42) return null;
+
+            if (expectedTxId != null && expectedTxId.Length == 12)
+            {
+                for (int i = 0; i < 12; i++)
+                {
+                    if (response[8 + i] != expectedTxId[i]) return null;
+                }
+            }
+
+            string? fallbackMapped = null;
+            int pos = 20;
+            while (pos + 4 <= response.Length)
+            {
+                int attrType = (response[pos] << 8) | response[pos + 1];
+                int attrLen = (response[pos + 2] << 8) | response[pos + 3];
+                if (pos + 4 + attrLen > response.Length) break;
+
+                // XOR-MAPPED-ADDRESS (0x0020), family 0x01 = IPv4
+                if (attrType == 0x0020 && attrLen >= 8 && response[pos + 5] == 0x01)
+                {
+                    byte b1 = (byte)(response[pos + 8] ^ 0x21);
+                    byte b2 = (byte)(response[pos + 9] ^ 0x12);
+                    byte b3 = (byte)(response[pos + 10] ^ 0xA4);
+                    byte b4 = (byte)(response[pos + 11] ^ 0x42);
+                    return $"{b1}.{b2}.{b3}.{b4}";
+                }
+                // MAPPED-ADDRESS (0x0001), family 0x01 = IPv4
+                if (attrType == 0x0001 && attrLen >= 8 && response[pos + 5] == 0x01 && fallbackMapped == null)
+                {
+                    fallbackMapped = $"{response[pos + 8]}.{response[pos + 9]}.{response[pos + 10]}.{response[pos + 11]}";
+                }
+
+                int pad = (4 - (attrLen % 4)) % 4;
+                pos += 4 + attrLen + pad;
+            }
+            return fallbackMapped;
+        }
     }
 }

@@ -152,6 +152,42 @@ Torrent Address detection";
                 new DateTime(2026, 12, 10, 12, 0, 0));
             Assert(report.Contains("203.0.113.10") && report.Contains("[OK  ] 测试项: 正常"), "BuildTextReport formats summary correctly");
 
+            // 11. Claude CLI settings parsing & official base URL checks
+            var cliClean = EnvParsers.ParseClaudeSettingsJson("{\"env\":{\"ANTHROPIC_API_KEY\":\"sk-secret-ignored\"}}");
+            Assert(cliClean.SettingsFileFound && cliClean.SettingsBaseUrl == null && cliClean.SettingsProxyEntries.Count == 0, "ParseClaudeSettingsJson ignores secrets and detects clean config");
+            var cliCustom = EnvParsers.ParseClaudeSettingsJson("{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://relay.example.com\",\"HTTPS_PROXY\":\"http://127.0.0.1:7890\"}}");
+            Assert(cliCustom.SettingsBaseUrl == "https://relay.example.com" && cliCustom.SettingsProxyEntries.Count == 1, "ParseClaudeSettingsJson extracts custom base URL and proxy");
+            Assert(EnvParsers.IsOfficialAnthropicBaseUrl(null) && EnvParsers.IsOfficialAnthropicBaseUrl("https://api.anthropic.com") && EnvParsers.IsOfficialAnthropicBaseUrl("https://api.anthropic.com/v1"), "IsOfficialAnthropicBaseUrl accepts empty and official URL");
+            Assert(!EnvParsers.IsOfficialAnthropicBaseUrl("https://relay.example.com") && !EnvParsers.IsOfficialAnthropicBaseUrl("http://api.anthropic.com"), "IsOfficialAnthropicBaseUrl rejects relay and non-https URL");
+
+            // 12. RFC 5389 STUN response parsing (XOR-MAPPED-ADDRESS, MAPPED-ADDRESS, bad TxId)
+            var txId = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+            // Encode 203.0.113.10 XOR magic cookie (0x21, 0x12, 0xA4, 0x42)
+            var stunXor = new byte[32];
+            stunXor[0] = 0x01; stunXor[1] = 0x01; // Binding Success
+            stunXor[4] = 0x21; stunXor[5] = 0x12; stunXor[6] = 0xA4; stunXor[7] = 0x42;
+            Buffer.BlockCopy(txId, 0, stunXor, 8, 12);
+            stunXor[20] = 0x00; stunXor[21] = 0x20; // XOR-MAPPED-ADDRESS
+            stunXor[22] = 0x00; stunXor[23] = 0x08; // length 8
+            stunXor[25] = 0x01; // IPv4
+            stunXor[28] = (byte)(203 ^ 0x21);
+            stunXor[29] = (byte)(0 ^ 0x12);
+            stunXor[30] = (byte)(113 ^ 0xA4);
+            stunXor[31] = (byte)(10 ^ 0x42);
+            Assert(EnvParsers.ParseStunMappedIpv4(stunXor, txId) == "203.0.113.10", "ParseStunMappedIpv4 decodes XOR-MAPPED-ADDRESS");
+            var wrongTx = new byte[] { 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9 };
+            Assert(EnvParsers.ParseStunMappedIpv4(stunXor, wrongTx) == null, "ParseStunMappedIpv4 rejects mismatched Transaction ID");
+
+            var stunMapped = new byte[32];
+            stunMapped[0] = 0x01; stunMapped[1] = 0x01;
+            stunMapped[4] = 0x21; stunMapped[5] = 0x12; stunMapped[6] = 0xA4; stunMapped[7] = 0x42;
+            Buffer.BlockCopy(txId, 0, stunMapped, 8, 12);
+            stunMapped[20] = 0x00; stunMapped[21] = 0x01; // MAPPED-ADDRESS
+            stunMapped[22] = 0x00; stunMapped[23] = 0x08;
+            stunMapped[25] = 0x01;
+            stunMapped[28] = 198; stunMapped[29] = 51; stunMapped[30] = 100; stunMapped[31] = 22;
+            Assert(EnvParsers.ParseStunMappedIpv4(stunMapped, txId) == "198.51.100.22", "ParseStunMappedIpv4 decodes MAPPED-ADDRESS fallback");
+
             Console.WriteLine($"\nSummary: {_passed} passed, {_failed} failed.");
             return _failed == 0 ? 0 : 1;
         }
