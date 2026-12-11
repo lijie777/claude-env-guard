@@ -30,10 +30,36 @@ namespace ClaudeEnvGuard.Core.Checks
             };
             var client = new HttpClient(handler)
             {
-                Timeout = TimeSpan.FromSeconds(12)
+                Timeout = TimeSpan.FromSeconds(20)
             };
             client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
             return client;
+        }
+
+        public static async Task<string> GetStringWithRetryAsync(string url, TimeSpan perAttemptTimeout, int maxAttempts, CancellationToken ct)
+        {
+            Exception? lastEx = null;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attemptCts.CancelAfter(perAttemptTimeout);
+                try
+                {
+                    return await Client.GetStringAsync(url, attemptCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                    if (attempt < maxAttempts)
+                        await Task.Delay(450, ct).ConfigureAwait(false);
+                }
+            }
+            throw lastEx ?? new HttpRequestException($"Request failed: {url}");
         }
     }
 
@@ -227,11 +253,13 @@ namespace ClaudeEnvGuard.Core.Checks
 
         public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(TimeSpan.FromSeconds(10));
             try
             {
-                var content = await SharedHttp.Client.GetStringAsync("https://claude.ai/cdn-cgi/trace", cts.Token).ConfigureAwait(false);
+                var content = await SharedHttp.GetStringWithRetryAsync(
+                    "https://claude.ai/cdn-cgi/trace",
+                    TimeSpan.FromSeconds(8),
+                    maxAttempts: 2,
+                    cancellationToken).ConfigureAwait(false);
                 var trace = EnvParsers.ParseCloudflareTrace(content);
                 context.ExitIp = trace.Ip;
                 context.CloudflareLoc = trace.Loc;
@@ -273,12 +301,20 @@ namespace ClaudeEnvGuard.Core.Checks
                     Detail = content.Trim()
                 };
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
-                // Fallback to api.ipify.org so subsequent IP checks can still run
+                // Independent fallback timeout so a timed-out trace never cancels ipify
                 try
                 {
-                    var ipJson = await SharedHttp.Client.GetStringAsync("https://api.ipify.org?format=json", cts.Token).ConfigureAwait(false);
+                    var ipJson = await SharedHttp.GetStringWithRetryAsync(
+                        "https://api.ipify.org?format=json",
+                        TimeSpan.FromSeconds(5),
+                        maxAttempts: 1,
+                        cancellationToken).ConfigureAwait(false);
                     using var doc = JsonDocument.Parse(ipJson);
                     if (doc.RootElement.TryGetProperty("ip", out var ipEl)) context.ExitIp = ipEl.GetString();
                 }
@@ -368,12 +404,10 @@ namespace ClaudeEnvGuard.Core.Checks
                 };
             }
 
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(TimeSpan.FromSeconds(8));
             try
             {
                 var url = $"http://ip-api.com/json/{context.ExitIp}?fields=status,country,countryCode,regionName,city,timezone,offset,isp,org,as,mobile,proxy,hosting,query";
-                var json = await SharedHttp.Client.GetStringAsync(url, cts.Token).ConfigureAwait(false);
+                var json = await SharedHttp.GetStringWithRetryAsync(url, TimeSpan.FromSeconds(7), maxAttempts: 2, cancellationToken).ConfigureAwait(false);
                 var data = EnvParsers.ParseIpApiJson(json);
                 if (!data.Success)
                 {
@@ -560,14 +594,14 @@ namespace ClaudeEnvGuard.Core.Checks
         public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            cts.CancelAfter(TimeSpan.FromSeconds(22));
             try
             {
                 var testId = RandomNumberGenerator.GetInt32(1000000, 9999999);
                 var probes = Enumerable.Range(1, 5).Select(async i =>
                 {
                     using var pCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
-                    pCts.CancelAfter(TimeSpan.FromSeconds(4));
+                    pCts.CancelAfter(TimeSpan.FromSeconds(6));
                     try
                     {
                         using var resp = await SharedHttp.Client.GetAsync($"https://{i}.{testId}.bash.ws", pCts.Token).ConfigureAwait(false);
@@ -575,10 +609,20 @@ namespace ClaudeEnvGuard.Core.Checks
                     catch { }
                 });
                 await Task.WhenAll(probes).ConfigureAwait(false);
-                await Task.Delay(800, cts.Token).ConfigureAwait(false);
+                await Task.Delay(1200, cts.Token).ConfigureAwait(false);
 
-                var json = await SharedHttp.Client.GetStringAsync($"https://bash.ws/dnsleak/test/{testId}?json", cts.Token).ConfigureAwait(false);
+                var resultUrl = $"https://bash.ws/dnsleak/test/{testId}?json";
+                var json = await SharedHttp.GetStringWithRetryAsync(resultUrl, TimeSpan.FromSeconds(6), maxAttempts: 2, cts.Token).ConfigureAwait(false);
                 var entries = EnvParsers.ParseBashWsDnsJson(json);
+
+                // Cold connections sometimes settle slightly later on bash.ws; poll once more if empty
+                if (entries.Count == 0)
+                {
+                    await Task.Delay(1500, cts.Token).ConfigureAwait(false);
+                    json = await SharedHttp.GetStringWithRetryAsync(resultUrl, TimeSpan.FromSeconds(6), maxAttempts: 1, cts.Token).ConfigureAwait(false);
+                    entries = EnvParsers.ParseBashWsDnsJson(json);
+                }
+
                 var expected = !string.IsNullOrWhiteSpace(context.CountryCode) ? context.CountryCode : context.CloudflareLoc;
                 var assess = EnvParsers.AssessDnsEntries(entries, expected);
 
