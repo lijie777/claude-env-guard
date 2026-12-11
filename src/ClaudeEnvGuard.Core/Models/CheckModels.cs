@@ -116,6 +116,10 @@ namespace ClaudeEnvGuard.Core.Models
         public List<string> WebRtcMdnsHosts { get; init; } = new();
         public List<string> DnsLines { get; init; } = new();
         public List<string> ChinaDnsLines { get; init; } = new();
+        public bool Ipv6NotReachable { get; set; }
+        public string? ExposedIpv6 { get; set; }
+        public string? BrowserTimezone { get; set; }
+        public List<string> BrowserLanguages { get; init; } = new();
     }
 
     public sealed class ClaudeCliConfigSummary
@@ -123,5 +127,19 @@ namespace ClaudeEnvGuard.Core.Models
         public bool SettingsFileFound { get; init; }
         public string? SettingsBaseUrl { get; init; }
         public List<string> SettingsProxyEntries { get; init; } = new();
+    }
+
+    public sealed class ClashConfigAuditSummary
+    {
+        public bool Found { get; init; }
+        public bool? DnsIpv6 { get; init; }
+        public bool? RespectRules { get; init; }
+        public bool HasAutoSelectDnsBinding { get; init; }
+        public bool HasDomesticDefaultNameserver { get; init; }
+        public bool HasClaudeUsGroup { get; init; }
+        public List<string> ClaudeUsNodes { get; init; } = new();
+        public List<string> ClaudeUsPollutedNodes { get; init; } = new();
+        public bool HasClaudeUsRules { get; init; }
+        public bool HasClaudeUsDnsPolicy { get; init; }
     }
 }

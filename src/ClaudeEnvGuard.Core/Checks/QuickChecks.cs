@@ -1000,4 +1000,185 @@ namespace ClaudeEnvGuard.Core.Checks
             return (ip, sw.ElapsedMilliseconds);
         }
     }
+
+    public sealed class AnthropicApiReachabilityCheck : IEnvCheck
+    {
+        public string Id => "anthropic_api";
+        public string Title => "Anthropic API 后端直达与 WAF 拦截检测";
+        public CheckCategory Category => CheckCategory.RedLine;
+
+        public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
+        {
+            Exception? lastEx = null;
+            for (int attempt = 1; attempt <= 2; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(8));
+                try
+                {
+                    var sw = Stopwatch.StartNew();
+                    using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/v1/messages");
+                    using var resp = await SharedHttp.Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+                    sw.Stop();
+
+                    var code = (int)resp.StatusCode;
+                    var contentType = resp.Content.Headers.ContentType?.MediaType;
+                    var hasCfMitigated = resp.Headers.Contains("cf-mitigated") || resp.Headers.Contains("Cf-Mitigated");
+                    string? cfRay = resp.Headers.TryGetValues("CF-RAY", out var rays) ? rays.FirstOrDefault() : null;
+
+                    var (status, summary) = EnvParsers.EvaluateAnthropicApiResponse(code, contentType, hasCfMitigated, cfRay, sw.ElapsedMilliseconds);
+                    var detail = $"探测地址：https://api.anthropic.com/v1/messages (GET)\nHTTP 状态：{code}\nContent-Type：{contentType ?? "(无)"}\nCF-RAY：{cfRay ?? "(无)"}\ncf-mitigated：{hasCfMitigated}\n耗时：{sw.ElapsedMilliseconds} ms\n说明：Claude Code CLI 实际请求 api.anthropic.com；正常未鉴权 GET 返回 405 JSON 表示已穿透 Cloudflare 直达后端。";
+
+                    return new CheckItemResult
+                    {
+                        Id = Id,
+                        Title = Title,
+                        Category = Category,
+                        Status = status,
+                        Summary = summary,
+                        Detail = detail
+                    };
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                    if (attempt < 2) await Task.Delay(450, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            return new CheckItemResult
+            {
+                Id = Id,
+                Title = Title,
+                Category = Category,
+                Status = CheckStatus.Fail,
+                Summary = "无法连接 api.anthropic.com（Claude Code CLI 可能不可用）",
+                Detail = lastEx?.Message ?? "连接超时"
+            };
+        }
+    }
+
+    public sealed class ClashConfigAuditCheck : IEnvCheck
+    {
+        private readonly AppSettings _settings;
+        public ClashConfigAuditCheck(AppSettings settings) => _settings = settings;
+
+        public string Id => "clash_audit";
+        public string Title => "Clash DNS 与硬熔断配置深度审计";
+        public CheckCategory Category => CheckCategory.RedLine;
+
+        public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
+        {
+            if (!File.Exists(_settings.ClashConfigPath))
+            {
+                return Task.FromResult(new CheckItemResult
+                {
+                    Id = Id,
+                    Title = Title,
+                    Category = Category,
+                    Status = CheckStatus.Info,
+                    Summary = "未找到 clash-verge.yaml（跳过深度配置审计）",
+                    Detail = $"检查路径：{_settings.ClashConfigPath}"
+                });
+            }
+
+            string yaml;
+            try
+            {
+                yaml = File.ReadAllText(_settings.ClashConfigPath);
+            }
+            catch (Exception ex)
+            {
+                return Task.FromResult(new CheckItemResult
+                {
+                    Id = Id,
+                    Title = Title,
+                    Category = Category,
+                    Status = CheckStatus.Info,
+                    Summary = "无法读取 clash-verge.yaml",
+                    Detail = ex.Message
+                });
+            }
+
+            var audit = EnvParsers.AuditClashConfig(yaml);
+            var fails = new List<string>();
+            var warns = new List<string>();
+
+            if (audit.DnsIpv6 == true) warns.Add("dns.ipv6 为 true（建议关闭）");
+            if (audit.RespectRules == false) warns.Add("dns.respect-rules 为 false（DNS 可能不按分流走代理）");
+            if (audit.HasAutoSelectDnsBinding) warns.Add("nameserver 绑定了 #自动选择/#故障转移（易跨区脱节）");
+            if (audit.HasDomesticDefaultNameserver) warns.Add("主 nameserver 混入了国内 DNS 或 system");
+
+            if (audit.HasClaudeUsGroup)
+            {
+                if (audit.ClaudeUsPollutedNodes.Count > 0)
+                    fails.Add($"Claude-US 熔断组混入非美/不安全项：{string.Join(", ", audit.ClaudeUsPollutedNodes)}");
+                if (!audit.HasClaudeUsRules)
+                    warns.Add("已建 Claude-US 组但缺少 claude.ai/anthropic.com 前置分流规则");
+                if (!audit.HasClaudeUsDnsPolicy)
+                    warns.Add("Claude-US 缺少 nameserver-policy 独立 DNS 锁定");
+            }
+
+            var guardDesc = audit.HasClaudeUsGroup
+                ? $"已启用 Claude-US 硬熔断（{audit.ClaudeUsNodes.Count} 项：{string.Join(", ", audit.ClaudeUsNodes)}）"
+                : "未配置独立 Claude-US 熔断组（可选）";
+
+            var detail = $"配置文件：{_settings.ClashConfigPath}\n"
+                       + $"dns.ipv6：{audit.DnsIpv6?.ToString() ?? "(未显式设置)"}\n"
+                       + $"dns.respect-rules：{audit.RespectRules?.ToString() ?? "(未显式设置)"}\n"
+                       + $"nameserver 绑定自动选择：{audit.HasAutoSelectDnsBinding}\n"
+                       + $"主 nameserver 含国内 DNS：{audit.HasDomesticDefaultNameserver}\n"
+                       + $"硬熔断状态：{guardDesc}\n"
+                       + $"前置分流规则：{audit.HasClaudeUsRules} · 独立 DNS 锁定：{audit.HasClaudeUsDnsPolicy}";
+
+            if (fails.Count > 0)
+            {
+                return Task.FromResult(new CheckItemResult
+                {
+                    Id = Id,
+                    Title = Title,
+                    Category = Category,
+                    Status = CheckStatus.Fail,
+                    Summary = string.Join("；", fails),
+                    Detail = detail,
+                    FixAction = FixActionType.OpenClashVergeGuide,
+                    FixLabel = "打开 Clash Verge"
+                });
+            }
+
+            if (warns.Count > 0)
+            {
+                return Task.FromResult(new CheckItemResult
+                {
+                    Id = Id,
+                    Title = Title,
+                    Category = Category,
+                    Status = CheckStatus.Warn,
+                    Summary = string.Join(" · ", warns),
+                    Detail = detail,
+                    FixAction = FixActionType.OpenClashVergeGuide,
+                    FixLabel = "打开 Clash Verge"
+                });
+            }
+
+            var okMsg = audit.HasClaudeUsGroup
+                ? $"DNS 规则合规 · Claude-US 4 层硬熔断完好（仅美国节点 + REJECT）"
+                : "DNS 防泄露配置合规（ipv6=false · respect-rules=true · 无 #自动选择）";
+
+            return Task.FromResult(new CheckItemResult
+            {
+                Id = Id,
+                Title = Title,
+                Category = Category,
+                Status = CheckStatus.Ok,
+                Summary = okMsg,
+                Detail = detail
+            });
+        }
+    }
 }

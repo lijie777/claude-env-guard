@@ -25,9 +25,11 @@ namespace ClaudeEnvGuard.Core.Services
             _phase1Checks = new IEnvCheck[]
             {
                 new ClashTunStrictRouteCheck(settings),
+                new ClashConfigAuditCheck(settings),
                 new WindowsSmartDnsCheck(),
                 new ProxyConsistencyCheck(),
                 new CloudflareTraceCheck(),
+                new AnthropicApiReachabilityCheck(),
                 new Ipv6LeakCheck(),
                 new ChromeConfigCheck(),
                 new ClaudeCliConfigCheck(),

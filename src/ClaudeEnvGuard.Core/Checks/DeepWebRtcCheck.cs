@@ -146,9 +146,16 @@ namespace ClaudeEnvGuard.Core.Checks
 
                 var webrtcLeaked = unexpectedIps.Count > 0;
                 var dnsLeaked = parsed.ChinaDnsLines.Count > 0;
+                var ipv6Leaked = !string.IsNullOrWhiteSpace(parsed.ExposedIpv6);
+                var tzMismatch = !string.IsNullOrWhiteSpace(context.IanaTimezone)
+                                 && !string.IsNullOrWhiteSpace(parsed.BrowserTimezone)
+                                 && !string.Equals(parsed.BrowserTimezone, context.IanaTimezone, StringComparison.OrdinalIgnoreCase);
 
                 var detailSb = new StringBuilder();
                 detailSb.AppendLine($"检测内核：{Path.GetFileName(browserExe)} (Headless)");
+                detailSb.AppendLine($"浏览器真实 Intl 时区：{parsed.BrowserTimezone ?? "(未知)"}（节点时区：{context.IanaTimezone ?? "(未知)"}）");
+                detailSb.AppendLine($"浏览器真实语言：{(parsed.BrowserLanguages.Count > 0 ? string.Join(", ", parsed.BrowserLanguages) : "(默认)")}");
+                detailSb.AppendLine($"浏览器 IPv6 探针：{(ipv6Leaked ? $"暴露 {parsed.ExposedIpv6}" : (parsed.Ipv6NotReachable ? "不可达（无泄露）" : "未检出"))}");
                 detailSb.AppendLine($"WebRTC 公网 IP：{(parsed.WebRtcPublicIps.Count > 0 ? string.Join(", ", parsed.WebRtcPublicIps) : "(无)")}");
                 detailSb.AppendLine($"WebRTC mDNS 匿名地址：{(parsed.WebRtcMdnsHosts.Count > 0 ? string.Join(", ", parsed.WebRtcMdnsHosts) : "(无)")}");
                 detailSb.AppendLine($"ipleak.net 检出 DNS 数：{parsed.DnsLines.Count}（中国 DNS：{parsed.ChinaDnsLines.Count}）");
@@ -158,11 +165,12 @@ namespace ClaudeEnvGuard.Core.Checks
                     foreach (var line in parsed.DnsLines.Take(15)) detailSb.AppendLine(line);
                 }
 
-                if (webrtcLeaked || dnsLeaked)
+                if (webrtcLeaked || dnsLeaked || ipv6Leaked)
                 {
                     var issues = new List<string>();
                     if (webrtcLeaked) issues.Add($"WebRTC 暴露异常公网 IP: {string.Join(", ", unexpectedIps)}");
                     if (dnsLeaked) issues.Add($"浏览器端检出 {parsed.ChinaDnsLines.Count} 条中国 DNS");
+                    if (ipv6Leaked) issues.Add($"浏览器暴露 IPv6: {parsed.ExposedIpv6}");
                     return new CheckItemResult
                     {
                         Id = Id,
@@ -179,8 +187,22 @@ namespace ClaudeEnvGuard.Core.Checks
                 var webrtcSummary = parsed.WebRtcPublicIps.Count > 0
                     ? $"WebRTC 仅显示出口 {string.Join(",", parsed.WebRtcPublicIps)}"
                     : "WebRTC 未暴露公网 IP";
-                var mdnsSummary = parsed.WebRtcMdnsHosts.Count > 0 ? "（局域网已 mDNS 隐藏）" : "";
-                var dnsSummary = parsed.DnsLines.Count > 0 ? $" · 浏览器 DNS {parsed.DnsLines.Count} 条全海外" : "";
+                var mdnsSummary = parsed.WebRtcMdnsHosts.Count > 0 ? "（mDNS 隐藏）" : "";
+                var dnsSummary = parsed.DnsLines.Count > 0 ? $" · DNS {parsed.DnsLines.Count} 条全海外" : "";
+                var tzSummary = !string.IsNullOrWhiteSpace(parsed.BrowserTimezone) ? $" · 浏览器时区 {parsed.BrowserTimezone}" : "";
+
+                if (tzMismatch)
+                {
+                    return new CheckItemResult
+                    {
+                        Id = Id,
+                        Title = Title,
+                        Category = Category,
+                        Status = CheckStatus.Warn,
+                        Summary = $"WebRTC/DNS/IPv6 无泄露，但浏览器时区 ({parsed.BrowserTimezone}) 与节点 ({context.IanaTimezone}) 不一致（请重启浏览器同步）",
+                        Detail = detailSb.ToString().Trim()
+                    };
+                }
 
                 return new CheckItemResult
                 {
@@ -188,7 +210,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Title = Title,
                     Category = Category,
                     Status = CheckStatus.Ok,
-                    Summary = $"{webrtcSummary}{mdnsSummary}{dnsSummary}",
+                    Summary = $"{webrtcSummary}{mdnsSummary}{dnsSummary}{tzSummary}",
                     Detail = detailSb.ToString().Trim()
                 };
             }
@@ -248,10 +270,14 @@ namespace ClaudeEnvGuard.Core.Checks
             var best = new IpLeakWebRtcReport();
             for (int reqId = 1; reqId <= 7; reqId++)
             {
-                var body = await EvaluateOnceAsync(ws, reqId, ct).ConfigureAwait(false);
-                var parsed = EnvParsers.ParseIpLeakPageText(body);
-                if (parsed.DnsLines.Count >= best.DnsLines.Count || parsed.WebRtcPublicIps.Count > best.WebRtcPublicIps.Count)
+                var jsonPayload = await EvaluateOnceAsync(ws, reqId, ct).ConfigureAwait(false);
+                var parsed = ParseCdpBundle(jsonPayload);
+                if (parsed.DnsLines.Count >= best.DnsLines.Count
+                    || parsed.WebRtcPublicIps.Count > best.WebRtcPublicIps.Count
+                    || (!string.IsNullOrWhiteSpace(parsed.BrowserTimezone) && string.IsNullOrWhiteSpace(best.BrowserTimezone)))
+                {
                     best = parsed;
+                }
 
                 if ((best.WebRtcPublicIps.Count > 0 || best.WebRtcMdnsHosts.Count > 0) && best.DnsLines.Count >= 5)
                     break;
@@ -261,9 +287,37 @@ namespace ClaudeEnvGuard.Core.Checks
             return best;
         }
 
+        private static IpLeakWebRtcReport ParseCdpBundle(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return new IpLeakWebRtcReport();
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                var text = root.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? (t.GetString() ?? "") : "";
+                var report = EnvParsers.ParseIpLeakPageText(text);
+                if (root.TryGetProperty("tz", out var tz) && tz.ValueKind == JsonValueKind.String)
+                    report.BrowserTimezone = tz.GetString();
+                if (root.TryGetProperty("langs", out var langs) && langs.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var l in langs.EnumerateArray())
+                    {
+                        if (l.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(l.GetString()))
+                            report.BrowserLanguages.Add(l.GetString()!);
+                    }
+                }
+                return report;
+            }
+            catch
+            {
+                return EnvParsers.ParseIpLeakPageText(json);
+            }
+        }
+
         private static async Task<string> EvaluateOnceAsync(ClientWebSocket ws, int id, CancellationToken ct)
         {
-            var payload = $"{{\"id\":{id},\"method\":\"Runtime.evaluate\",\"params\":{{\"expression\":\"document.body ? document.body.innerText : ''\",\"returnByValue\":true}}}}";
+            var expr = "JSON.stringify({text: document.body ? document.body.innerText : '', tz: Intl.DateTimeFormat().resolvedOptions().timeZone, langs: Array.from(navigator.languages || [])})";
+            var payload = $"{{\"id\":{id},\"method\":\"Runtime.evaluate\",\"params\":{{\"expression\":{JsonSerializer.Serialize(expr)},\"returnByValue\":true}}}}";
             var sendBytes = Encoding.UTF8.GetBytes(payload);
             await ws.SendAsync(new ArraySegment<byte>(sendBytes), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
 

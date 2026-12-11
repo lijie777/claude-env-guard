@@ -367,6 +367,22 @@ namespace ClaudeEnvGuard.Core.Parsers
             int dnsIdx = lines.FindIndex(l => l.StartsWith("DNS Addresses", StringComparison.OrdinalIgnoreCase));
             int torrentIdx = lines.FindIndex(l => l.StartsWith("Torrent Address detection", StringComparison.OrdinalIgnoreCase));
 
+            // Check browser IPv6 status in the top "Your IP addresses" block
+            int topEnd = webrtcIdx > 0 ? webrtcIdx : Math.Min(lines.Count, 15);
+            for (int i = 0; i < topEnd; i++)
+            {
+                var line = lines[i];
+                if (line.Contains("IPv6 test not reachable", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("IPv6 address not detected", StringComparison.OrdinalIgnoreCase))
+                {
+                    report.Ipv6NotReachable = true;
+                }
+                else if (line.Contains(':') && IPAddress.TryParse(line, out var parsedIp) && parsedIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                {
+                    report.ExposedIpv6 = line;
+                }
+            }
+
             if (webrtcIdx >= 0)
             {
                 int end = dnsIdx > webrtcIdx ? dnsIdx : Math.Min(lines.Count, webrtcIdx + 15);
@@ -497,6 +513,166 @@ namespace ClaudeEnvGuard.Core.Parsers
                 pos += 4 + attrLen + pad;
             }
             return fallbackMapped;
+        }
+
+        private static readonly Regex UsNodePattern = new(
+            @"美国|美西|美东|🇺🇸|\bUS\b|United\s*States|America|California|Oregon|Los\s*Angeles|San\s*Jose|Seattle|New\s*York|Dallas|Chicago|Silicon|Phoenix|Miami",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        public static ClashConfigAuditSummary AuditClashConfig(string? yamlContent)
+        {
+            if (string.IsNullOrWhiteSpace(yamlContent))
+                return new ClashConfigAuditSummary { Found = false };
+
+            bool? dnsIpv6 = null, respectRules = null;
+            bool hasAutoSelectDns = false, hasDomesticNs = false;
+            bool hasClaudeUsGroup = false, hasClaudeUsRules = false, hasClaudeUsDnsPolicy = false;
+            var claudeUsNodes = new List<string>();
+            var claudeUsPolluted = new List<string>();
+
+            var lines = yamlContent.Split(new[] { '\r', '\n' });
+            string section = "";
+            string dnsSub = "";
+            bool inClaudeGroup = false;
+            bool inClaudeProxies = false;
+
+            foreach (var raw in lines)
+            {
+                var trimmed = raw.TrimStart();
+                if (trimmed.StartsWith("#", StringComparison.Ordinal) || trimmed.Length == 0) continue;
+
+                // Top-level YAML key
+                if (Regex.IsMatch(raw, @"^[a-zA-Z0-9_-]+:"))
+                {
+                    section = raw.Substring(0, raw.IndexOf(':')).Trim();
+                    dnsSub = "";
+                    inClaudeGroup = false;
+                    inClaudeProxies = false;
+                    continue;
+                }
+
+                if (section == "dns")
+                {
+                    if (Regex.IsMatch(raw, @"^  [a-zA-Z0-9_-]+:"))
+                    {
+                        var kv = raw.Trim();
+                        var colon = kv.IndexOf(':');
+                        var key = kv.Substring(0, colon).Trim();
+                        var val = kv.Substring(colon + 1).Trim();
+                        dnsSub = key;
+
+                        if (key == "ipv6" && bool.TryParse(val, out var bIpv6)) dnsIpv6 = bIpv6;
+                        else if (key == "respect-rules" && bool.TryParse(val, out var bResp)) respectRules = bResp;
+                    }
+                    else if (dnsSub == "nameserver" && trimmed.StartsWith("-", StringComparison.Ordinal))
+                    {
+                        var val = trimmed.TrimStart('-').Trim().Trim('\'', '"');
+                        if (val.Contains("#自动选择", StringComparison.OrdinalIgnoreCase)
+                            || val.Contains("#auto", StringComparison.OrdinalIgnoreCase)
+                            || val.Contains("#故障转移", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasAutoSelectDns = true;
+                        }
+                        if (IsDomesticDohTemplate(val) || val.Equals("system", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasDomesticNs = true;
+                        }
+                    }
+                    else if (dnsSub == "nameserver-policy")
+                    {
+                        if ((trimmed.Contains("claude.ai", StringComparison.OrdinalIgnoreCase)
+                             || trimmed.Contains("anthropic.com", StringComparison.OrdinalIgnoreCase))
+                            && trimmed.Contains("#Claude-US", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasClaudeUsDnsPolicy = true;
+                        }
+                    }
+                }
+                else if (section == "proxy-groups")
+                {
+                    var nameMatch = Regex.Match(raw, @"^\s*-\s*name:\s*(.+)$");
+                    if (nameMatch.Success)
+                    {
+                        var gName = nameMatch.Groups[1].Value.Trim().Trim('\'', '"');
+                        inClaudeGroup = gName.Equals("Claude-US", StringComparison.OrdinalIgnoreCase);
+                        inClaudeProxies = false;
+                        if (inClaudeGroup) hasClaudeUsGroup = true;
+                        continue;
+                    }
+                    if (inClaudeGroup)
+                    {
+                        if (Regex.IsMatch(raw, @"^\s+proxies:\s*$"))
+                        {
+                            inClaudeProxies = true;
+                            continue;
+                        }
+                        if (inClaudeProxies && trimmed.StartsWith("-", StringComparison.Ordinal))
+                        {
+                            var node = trimmed.TrimStart('-').Trim().Trim('\'', '"');
+                            claudeUsNodes.Add(node);
+                            var isReject = node.Equals("REJECT", StringComparison.OrdinalIgnoreCase);
+                            var isUs = UsNodePattern.IsMatch(node);
+                            if (!isReject && !isUs)
+                                claudeUsPolluted.Add(node);
+                        }
+                        else if (inClaudeProxies && Regex.IsMatch(raw, @"^\s+[a-zA-Z0-9_-]+:"))
+                        {
+                            inClaudeProxies = false;
+                        }
+                    }
+                }
+                else if (section == "rules")
+                {
+                    if ((trimmed.Contains("claude.ai", StringComparison.OrdinalIgnoreCase)
+                         || trimmed.Contains("anthropic.com", StringComparison.OrdinalIgnoreCase))
+                        && trimmed.Contains(",Claude-US", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasClaudeUsRules = true;
+                    }
+                }
+            }
+
+            return new ClashConfigAuditSummary
+            {
+                Found = true,
+                DnsIpv6 = dnsIpv6,
+                RespectRules = respectRules,
+                HasAutoSelectDnsBinding = hasAutoSelectDns,
+                HasDomesticDefaultNameserver = hasDomesticNs,
+                HasClaudeUsGroup = hasClaudeUsGroup,
+                ClaudeUsNodes = claudeUsNodes,
+                ClaudeUsPollutedNodes = claudeUsPolluted,
+                HasClaudeUsRules = hasClaudeUsRules,
+                HasClaudeUsDnsPolicy = hasClaudeUsDnsPolicy
+            };
+        }
+
+        public static (CheckStatus Status, string Summary) EvaluateAnthropicApiResponse(
+            int statusCode,
+            string? contentType,
+            bool hasCfMitigated,
+            string? cfRay,
+            long rttMs)
+        {
+            var rayPart = !string.IsNullOrWhiteSpace(cfRay) ? $" · CF-RAY={cfRay}" : "";
+            var isJson = !string.IsNullOrWhiteSpace(contentType) && contentType.Contains("application/json", StringComparison.OrdinalIgnoreCase);
+
+            if (hasCfMitigated || (statusCode == 403 && !isJson))
+            {
+                return (CheckStatus.Fail, $"被 Cloudflare WAF 拦截 (HTTP {statusCode}{(hasCfMitigated ? " · cf-mitigated" : "")}){rayPart}");
+            }
+
+            if (isJson && (statusCode == 405 || statusCode == 401 || statusCode == 400 || statusCode == 200))
+            {
+                return (CheckStatus.Ok, $"直达 Anthropic API 后端（无 WAF 拦截）· HTTP {statusCode} · 耗时 {rttMs} ms{rayPart}");
+            }
+
+            if (statusCode == 403 && isJson)
+            {
+                return (CheckStatus.Fail, $"Anthropic API 返回 403 拒绝访问（可能地区受限）· 耗时 {rttMs} ms{rayPart}");
+            }
+
+            return (CheckStatus.Warn, $"收到非预期响应 HTTP {statusCode} ({contentType ?? "unknown"}) · 耗时 {rttMs} ms{rayPart}");
         }
     }
 }

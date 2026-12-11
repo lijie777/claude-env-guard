@@ -188,6 +188,60 @@ Torrent Address detection";
             stunMapped[28] = 198; stunMapped[29] = 51; stunMapped[30] = 100; stunMapped[31] = 22;
             Assert(EnvParsers.ParseStunMappedIpv4(stunMapped, txId) == "198.51.100.22", "ParseStunMappedIpv4 decodes MAPPED-ADDRESS fallback");
 
+            // 13. Clash deep config audit (clean kill switch vs polluted group & #自动选择)
+            var cleanClash = @"dns:
+  ipv6: false
+  respect-rules: true
+  nameserver:
+  - https://1.1.1.1/dns-query
+  nameserver-policy:
+    +.claude.ai: https://1.1.1.1/dns-query#Claude-US
+proxy-groups:
+- name: Claude-US
+  type: select
+  proxies:
+  - '[vless]California1 - C Group'
+  - REJECT
+rules:
+- DOMAIN-SUFFIX,claude.ai,Claude-US
+- MATCH,Main";
+            var cleanAudit = EnvParsers.AuditClashConfig(cleanClash);
+            Assert(cleanAudit.Found && cleanAudit.DnsIpv6 == false && cleanAudit.RespectRules == true && !cleanAudit.HasAutoSelectDnsBinding && !cleanAudit.HasDomesticDefaultNameserver, "AuditClashConfig passes clean DNS config");
+            Assert(cleanAudit.HasClaudeUsGroup && cleanAudit.ClaudeUsPollutedNodes.Count == 0 && cleanAudit.HasClaudeUsRules && cleanAudit.HasClaudeUsDnsPolicy, "AuditClashConfig validates intact Claude-US kill switch");
+
+            var pollutedClash = @"dns:
+  ipv6: true
+  respect-rules: false
+  nameserver:
+  - https://1.1.1.1/dns-query#自动选择
+  - https://223.5.5.5/dns-query
+proxy-groups:
+- name: Claude-US
+  type: select
+  proxies:
+  - '[vless]California1 - C Group'
+  - '[vless]HongKong1 - C Group'
+  - DIRECT
+rules:
+- MATCH,Main";
+            var badAudit = EnvParsers.AuditClashConfig(pollutedClash);
+            Assert(badAudit.DnsIpv6 == true && badAudit.RespectRules == false && badAudit.HasAutoSelectDnsBinding && badAudit.HasDomesticDefaultNameserver, "AuditClashConfig detects DNS ipv6, auto-select, and domestic nameserver");
+            Assert(badAudit.ClaudeUsPollutedNodes.Count == 2 && !badAudit.HasClaudeUsRules && !badAudit.HasClaudeUsDnsPolicy, "AuditClashConfig catches non-US and DIRECT pollution in Claude-US");
+
+            // 14. Anthropic API response evaluation (405 JSON pass vs 403 cf-mitigated block)
+            var apiOk = EnvParsers.EvaluateAnthropicApiResponse(405, "application/json", false, "abc-SEA", 320);
+            Assert(apiOk.Status == CheckStatus.Ok && apiOk.Summary.Contains("SEA"), "EvaluateAnthropicApiResponse marks 405 JSON as Ok");
+            var apiCfBlock = EnvParsers.EvaluateAnthropicApiResponse(403, "text/html", true, "xyz-SEA", 180);
+            Assert(apiCfBlock.Status == CheckStatus.Fail && apiCfBlock.Summary.Contains("cf-mitigated"), "EvaluateAnthropicApiResponse marks 403 cf-mitigated as Fail");
+            var apiGeoBlock = EnvParsers.EvaluateAnthropicApiResponse(403, "application/json", false, "xyz-HKG", 150);
+            Assert(apiGeoBlock.Status == CheckStatus.Fail, "EvaluateAnthropicApiResponse marks 403 JSON as Fail");
+
+            // 15. ipleak.net browser IPv6 detection
+            var ipLeakNoV6 = EnvParsers.ParseIpLeakPageText("Your IP addresses\n203.0.113.10\nIPv6 test not reachable. (error)\nYour IP addresses - WebRTC detection\n");
+            Assert(ipLeakNoV6.Ipv6NotReachable && ipLeakNoV6.ExposedIpv6 == null, "ParseIpLeakPageText detects IPv6 not reachable");
+            var ipLeakWithV6 = EnvParsers.ParseIpLeakPageText("Your IP addresses\n203.0.113.10\n2001:db8::1\nYour IP addresses - WebRTC detection\n");
+            Assert(ipLeakWithV6.ExposedIpv6 == "2001:db8::1", "ParseIpLeakPageText captures exposed browser IPv6");
+
             Console.WriteLine($"\nSummary: {_passed} passed, {_failed} failed.");
             return _failed == 0 ? 0 : 1;
         }
