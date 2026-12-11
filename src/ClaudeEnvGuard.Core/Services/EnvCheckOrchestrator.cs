@@ -1,0 +1,152 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using ClaudeEnvGuard.Core.Checks;
+using ClaudeEnvGuard.Core.Models;
+
+namespace ClaudeEnvGuard.Core.Services
+{
+    public sealed class EnvCheckOrchestrator
+    {
+        private readonly AppSettings _settings;
+        private readonly IReadOnlyList<IEnvCheck> _phase1Checks;
+        private readonly IpReputationCheck _ipReputationCheck;
+        private readonly ScamalyticsCheck _scamalyticsCheck;
+        private readonly TimezoneAlignmentCheck _timezoneCheck;
+        private readonly DnsLeakCheck _dnsLeakCheck;
+
+        public EnvCheckOrchestrator(AppSettings settings)
+        {
+            _settings = settings;
+            _phase1Checks = new IEnvCheck[]
+            {
+                new ClashTunStrictRouteCheck(settings),
+                new WindowsSmartDnsCheck(),
+                new ProxyConsistencyCheck(),
+                new CloudflareTraceCheck(),
+                new Ipv6LeakCheck(),
+                new ChromeConfigCheck(),
+                new InternalHostCheck(settings)
+            };
+            _ipReputationCheck = new IpReputationCheck();
+            _scamalyticsCheck = new ScamalyticsCheck();
+            _timezoneCheck = new TimezoneAlignmentCheck();
+            _dnsLeakCheck = new DnsLeakCheck();
+        }
+
+        public IReadOnlyList<CheckItemResult> CreateInitialPlaceholders()
+        {
+            var all = new List<IEnvCheck>();
+            all.AddRange(_phase1Checks);
+            all.Add(_ipReputationCheck);
+            all.Add(_scamalyticsCheck);
+            all.Add(_timezoneCheck);
+            all.Add(_dnsLeakCheck);
+
+            var list = all.Select(c => new CheckItemResult
+            {
+                Id = c.Id,
+                Title = c.Title,
+                Category = c.Category,
+                Status = CheckStatus.Pending,
+                Summary = "等待检测..."
+            }).ToList();
+
+            list.Add(new CheckItemResult
+            {
+                Id = "deep_webrtc",
+                Title = "浏览器 WebRTC 与 ipleak.net DNS（深度）",
+                Category = CheckCategory.RedLine,
+                Status = CheckStatus.Info,
+                Summary = "按需执行：点击右上角「WebRTC 深度检测」运行",
+                Detail = "通过本机 Chrome / Edge 无头实例打开 https://ipleak.net 实测 WebRTC STUN 与浏览器端 DNS。"
+            });
+
+            return list;
+        }
+
+        public async Task<EnvContext> RunQuickChecksAsync(
+            Action<CheckItemResult> onItemUpdated,
+            CancellationToken cancellationToken)
+        {
+            var context = new EnvContext();
+
+            async Task RunSingleAsync(IEnvCheck check)
+            {
+                onItemUpdated(new CheckItemResult
+                {
+                    Id = check.Id,
+                    Title = check.Title,
+                    Category = check.Category,
+                    Status = CheckStatus.Running,
+                    Summary = "检测中..."
+                });
+
+                try
+                {
+                    var res = await check.RunAsync(context, cancellationToken).ConfigureAwait(false);
+                    onItemUpdated(res);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    onItemUpdated(new CheckItemResult
+                    {
+                        Id = check.Id,
+                        Title = check.Title,
+                        Category = check.Category,
+                        Status = CheckStatus.Warn,
+                        Summary = $"执行异常：{ex.Message}",
+                        Detail = ex.ToString()
+                    });
+                }
+            }
+
+            // Phase 1: independent local + Cloudflare trace + IPv6 checks
+            await Task.WhenAll(_phase1Checks.Select(RunSingleAsync)).ConfigureAwait(false);
+
+            // Phase 2: ip-api + Scamalytics + bash.ws DNS in parallel
+            var ipRepTask = RunSingleAsync(_ipReputationCheck);
+            var scamTask = RunSingleAsync(_scamalyticsCheck);
+
+            await ipRepTask.ConfigureAwait(false);
+
+            // Phase 3: timezone (needs ip-api offset) + DNS leak (needs expected countryCode)
+            var tzTask = RunSingleAsync(_timezoneCheck);
+            var dnsTask = RunSingleAsync(_dnsLeakCheck);
+
+            await Task.WhenAll(scamTask, tzTask, dnsTask).ConfigureAwait(false);
+            return context;
+        }
+
+        public static string BuildTextReport(IEnumerable<CheckItemResult> items, EnvContext? ctx, DateTime timestamp)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine($"=== ClaudeEnvGuard 环境检测报告 ({timestamp:yyyy-MM-dd HH:mm:ss}) ===");
+            if (ctx != null && !string.IsNullOrWhiteSpace(ctx.ExitIp))
+            {
+                sb.AppendLine($"出口 IP: {ctx.ExitIp} | 地区: {ctx.RegionCity ?? ctx.CloudflareLoc} | Scamalytics: {(ctx.ScamalyticsScore.HasValue ? $"{ctx.ScamalyticsScore}/100" : "N/A")}");
+            }
+            sb.AppendLine();
+            foreach (var item in items)
+            {
+                var tag = item.Status switch
+                {
+                    CheckStatus.Ok => "OK  ",
+                    CheckStatus.Warn => "WARN",
+                    CheckStatus.Fail => "FAIL",
+                    CheckStatus.Info => "INFO",
+                    _ => "...."
+                };
+                sb.AppendLine($"[{tag}] {item.Title}: {item.Summary}");
+            }
+            return sb.ToString();
+        }
+    }
+}

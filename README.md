@@ -1,0 +1,265 @@
+# ClaudeEnvGuard
+
+**Windows 原生 Claude 使用环境自检与一键修复工具（C# / WPF · 零外部依赖 · 单文件仅 ~240 KB）**
+
+> 每次开始 Claude 网页版或 Claude Code CLI 任务前，双击运行 10 秒，一眼确认出口地区、DNS 泄露、IPv6 泄露、WebRTC 泄露、IP 欺诈分、时区一致性与代理配置全部达标，再安心开工。
+
+---
+
+## 目录
+
+- [为什么做这个工具](#为什么做这个工具)
+- [核心特性](#核心特性)
+- [检测项与判定标准](#检测项与判定标准)
+- [一键修复清单与安全边界](#一键修复清单与安全边界)
+- [快速开始](#快速开始)
+- [可选外置配置（appsettings.json）](#可选外置配置appsettingsjson)
+- [为什么开了 TUN 仍会泄露 DNS？](#为什么开了-tun-仍会泄露-dns)
+- [推荐配套 Clash Verge / Mihomo 覆写配置](#推荐配套-clash-verge--mihomo-覆写配置)
+- [架构与目录结构](#架构与目录结构)
+- [运行测试](#运行测试)
+- [常见问题（FAQ）](#常见问题faq)
+- [免责声明](#免责声明)
+
+---
+
+## 为什么做这个工具
+
+日常在 Windows 上同时使用 **Claude 网页版** 与 **Claude Code CLI** 时，最容易踩的隐蔽网络坑包括：
+
+1. **以为开了 TUN 模式就万事大吉，其实仍在泄露国内 DNS**：Windows 默认开启“智能多宿主名称解析”，而 Chrome 内置异步 DNS 又不走 Windows 组策略；如果 Clash Verge 未开 `strict-route`，系统或浏览器仍会向物理网卡的国内运营商 DNS 发包。
+2. **浏览器与 CLI 出口割裂**：残留的系统代理开关或终端 `HTTP_PROXY` 环境变量，导致网页和终端走不同出口。
+3. **DNS 跨区脱节**：订阅把 DNS 硬绑在 `#自动选择` 测速组，后台自动切换后出现“网页 IP 在美国、DNS 在香港/日本”。
+4. **换节点后难以快速复核**：每次切完节点要分别打开 `ipleak.net`、`scamalytics.com`、`ip-api.com`、检查时区和 `claude.ai/cdn-cgi/trace`，繁琐且容易漏项。
+
+**ClaudeEnvGuard** 将上述整套排查与修复流程整合进一个轻量原生 Windows 桌面程序中，双击即测、实时刷新、按需一键修复。
+
+---
+
+## 核心特性
+
+- **极简原生单文件**：基于 `.NET 5.0-windows` WPF 构建，**零第三方 NuGet 依赖**，发布为单文件 `ClaudeEnvGuard.exe`（仅 ~240 KB），启动不到 0.3 秒。
+- **两档体检体验**：
+  - **启动自动快速体检（并发执行，约 5～12 秒）**：11 项系统与网络指标并行探测，完成一项立刻刷新卡片。
+  - **按需 WebRTC 深度检测（约 10～12 秒）**：直接驱动本机已安装的 Chrome / Edge 无头实例（原生 `ClientWebSocket` CDP 协议，无需 Playwright 或 Electron），实测 `https://ipleak.net` 的真实 WebRTC mDNS/公网 IP 与浏览器端 DNS 列表，结束后自动销毁无头进程树与临时目录。
+- **白名单可逆一键修复**：默认以**普通权限**启动（不弹烦人的 UAC 窗口）；仅点击需要管理员权限的修复按钮时按需触发单次 UAC 提权，所有修复项均经过系统白名单校验且完全可逆。
+- **现代深色仪表盘**：按「红线防泄露」「IP 信誉与环境一致性」「本地兼容项」三组分层展示；点击任意卡片可展开/复制完整原始明细，支持一键复制纯文本诊断报告。
+
+---
+
+## 检测项与判定标准
+
+### 1. 快速体检（启动自动运行）
+
+| 分组 | 检查项 | 检测原理 | 判定标准 |
+| :--- | :--- | :--- | :--- |
+| **红线防泄露** | **Claude 接入地区与 Cloudflare 状态** | 请求 `https://claude.ai/cdn-cgi/trace` 解析 `ip`、`loc`、`colo` | `loc` 属于不支持地区（`CN/HK/MO/RU/BY/KP/IR/SY/CU`）或不可达 → `高风险`；受支持地区直通 → `通过` |
+| **红线防泄露** | **DNS 泄露与跨区脱节检测** | 并发向 `bash.ws` 发送 5 组随机域名探测并读取权威 DNS 记录 | 检出任意中国 DNS → `高风险`；0 中国 DNS 但 DNS 国家与出口 IP 国家不一致 → `提示`；0 中国 DNS 且全部同国 → `通过` |
+| **红线防泄露** | **IPv6 泄露检测** | 探测 `https://api6.ipify.org?format=json`（5s 超时） | 不可达 → `通过`（无 IPv6 泄露）；可达 → `提示`（附带公网 IPv6 与关闭物理网卡 IPv6 按钮） |
+| **红线防泄露** | **TUN 虚拟网卡与 Clash 严格路由** | 检查活跃 TUN 网卡（`Meta/Mihomo/Clash/Wintun`）与 `clash-verge.yaml` 中的 `tun.strict-route` | TUN 活跃且 `strict-route: true` → `通过`；未开严格路由或未检测到 TUN → `提示` |
+| **红线防泄露** | **Windows 多宿主 DNS 防并发策略** | 读取 `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | 值为 `1` → `通过`；未配置或为 `0` → `提示` |
+| **IP 与环境** | **IP 归属、类型与 Proxy 标记** | 查询 `ip-api.com` 获取国家/城市、ASN、`hosting`/`mobile`/`proxy` 标记 | `proxy=true` → `高风险`；`hosting=true` → `信息`（提示机房属性）；住宅/移动 → `通过` |
+| **IP 与环境** | **Scamalytics IP 欺诈分** | 请求 `https://scamalytics.com/ip/{ip}` 提取 `Fraud Score` | `<= 25` → `通过`；`26~60` → `提示`；`> 60` → `高风险`；限流/超时 → `信息` |
+| **IP 与环境** | **系统时区与节点一致性** | 对比本机当前 UTC 偏移（含夏令时）与节点 `offset` | 差值 `0` 小时 → `通过`；非 `0` → `提示`（显示相差小时数，支持一键同步） |
+| **IP 与环境** | **多端出口一致性** | 检查 `HKCU\...\Internet Settings\ProxyEnable` 与 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` | 均关闭/未设置 → `通过`；存在系统代理开关或代理环境变量 → `提示` |
+| **IP 与环境** | **Chrome 安全 DNS 与代理配置** | 只读解析 Chrome `Local State`（`dns_over_https`）与 `Default\Preferences`（`intl`/`proxy`） | 无国内 DoH 模板且无浏览器级代理覆盖 → `通过`；指向国内 DoH 或存在代理覆盖 → `提示` |
+| **本地兼容** | **公司内网域名兼容检查** | 对 `appsettings.json` 中的 `InternalHost` 做 4 秒超时 DNS 解析 | 解析到 RFC1918 私网 IP（`10.*`/`172.16-31.*`/`192.168.*`）→ `通过`；未配置则跳过 |
+
+### 2. 深度浏览器检测（按需点击触发）
+
+| 分组 | 检查项 | 检测原理 | 判定标准 |
+| :--- | :--- | :--- | :--- |
+| **红线防泄露** | **浏览器 WebRTC 与 `ipleak.net` DNS** | 以独立临时 `--user-data-dir` 与随机 localhost 端口启动本机 Chrome / Edge `--headless=new`，通过原生 CDP WebSocket 打开 `https://ipleak.net` 并智能轮询解析 WebRTC 与 DNS 结果 | WebRTC 仅显示 mDNS（`*.local`）+ 与出口一致的公网 IP，且 DNS 列表无 `China` → `通过`；暴露非出口公网 IP 或出现 `China` DNS → `高风险` |
+
+---
+
+## 一键修复清单与安全边界
+
+本工具坚持**克制、最小化、完全可逆**的修复原则：**绝不修改你的订阅链接/节点密码，绝不强杀或暴力改写正在运行的 Clash Verge 配置文件**。
+
+| 修复按钮 | 实际执行动作 | 权限 | 安全校验与回滚方式 |
+| :--- | :--- | :---: | :--- |
+| **一键禁用并刷新**（多宿主 DNS） | 写入 `DisableSmartNameResolution = 1` + 执行 `gpupdate /target:computer /force` + `Clear-DnsClientCache` | UAC 单次提权 | 删除该注册表值即可恢复 Windows 默认行为 |
+| **同步节点时区** | 将出口 IP 的 IANA 时区映射为标准 Windows 时区并执行 `Set-TimeZone` + 刷新 .NET 时区缓存 | UAC 单次提权 | 严格校验目标时区位于 `TimeZoneInfo.GetSystemTimeZones()` 白名单；界面底部常驻 **「恢复北京时间」** 按钮 |
+| **关闭物理网卡 IPv6** | 弹窗二次确认后，仅对当前存在的活跃物理网卡执行 `Disable-NetAdapterBinding -ComponentID ms_tcpip6` | UAC 单次提权 | 网卡名经 `NetworkInterface` 白名单校验；在 Windows 网卡属性中重新勾选 IPv6 即可恢复 |
+| **关闭系统代理** | 将当前用户注册表 `ProxyEnable` 设为 `0` | 普通权限 | 保留原 `ProxyServer` 字符串不删除，随时可重开 |
+| **打开设置指引**（Clash 严格路由） | 自动唤醒 Clash Verge 窗口并在顶部提示栏展示勾选路径 | 普通权限 | 不改动运行中的配置文件，避免与 GUI 冲突或中断任务 |
+
+---
+
+## 快速开始
+
+### 环境要求
+- Windows 10 / 11 (x64)
+- [.NET 5.0 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/5.0)（或编译时改用 `--self-contained true` 打包免运行时版本）
+- 若使用「WebRTC 深度检测」功能，需本机已安装 Google Chrome 或 Microsoft Edge
+
+### 方式一：源码构建并运行
+
+```powershell
+git clone https://github.com/lijie777/claude-env-guard.git
+cd claude-env-guard
+
+# 运行单元测试（33 项断言）
+dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
+
+# 直接启动 GUI
+dotnet run --project src/ClaudeEnvGuard/ClaudeEnvGuard.csproj
+```
+
+### 方式二：打包单文件 `ClaudeEnvGuard.exe`
+
+```powershell
+# 框架依赖单文件（约 240 KB，需本机已有 .NET 5 Desktop Runtime）
+dotnet publish src/ClaudeEnvGuard/ClaudeEnvGuard.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish
+
+# 如需完全自包含单文件（无需目标机器安装 .NET Runtime，体积会增大至 ~60MB）
+dotnet publish src/ClaudeEnvGuard/ClaudeEnvGuard.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish-standalone
+```
+
+发布完成后直接双击 `publish\ClaudeEnvGuard.exe` 即可使用（可右键发送到桌面创建快捷方式）。
+
+---
+
+## 可选外置配置（`appsettings.json`）
+
+程序开箱即用，无需任何配置文件。如需开启**公司内网域名兼容检查**或自定义 Clash Verge 配置路径，可复制仓库根目录的 [appsettings.example.json](appsettings.example.json) 到 `ClaudeEnvGuard.exe` 同目录并重命名为 `appsettings.json`：
+
+```json
+{
+  "InternalHost": "gitlab.internal.example.com",
+  "ClashConfigPath": "%APPDATA%\\io.github.clash-verge-rev.clash-verge-rev\\clash-verge.yaml"
+}
+```
+
+- `InternalHost`：留空 `""` 时自动跳过内网检查；填入内网域名后，每次体检都会核验它仍能正常解析为私有内网 IP，确保防泄露配置没有误伤内网访问。
+- `ClashConfigPath`：支持 `%APPDATA%` 等环境变量展开，默认为 Clash Verge Rev 的 `clash-verge.yaml`。
+
+> `appsettings.json` 已被加入 `.gitignore`，避免提交私人内网域名。
+
+---
+
+## 为什么开了 TUN 仍会泄露 DNS？
+
+```mermaid
+flowchart TD
+    A["海外域名解析请求"] --> B["Windows 系统服务 (Dnscache)"]
+    A --> C["Chrome / Chromium 内置异步 DNS"]
+    B -->|"未设 DisableSmartNameResolution=1 或未 gpupdate"| D["并发/回退发往物理网卡国内 DNS"]
+    C -->|"不受 Windows 组策略约束 + strict-route: false"| D
+    D --> E["权威 DNS 抓到国内运营商 DNS (泄露)"]
+    B -->|"禁用多宿主 DNS + gpupdate /force"| F["全部收敛到 TUN 虚拟网卡"]
+    C -->|"Clash Verge 开启 strict-route: true"| F
+    F --> G["Mihomo Fake-IP + 跟随主策略组的海外 DoH (0 泄露)"]
+```
+
+这就是为什么很多用户在命令行测着没漏、一开浏览器去 `ipleak.net` 依然能看到本地运营商 DNS 的根本原因：**系统层和浏览器层必须双管齐下**。
+
+---
+
+## 推荐配套 Clash Verge / Mihomo 覆写配置
+
+如果你的机场订阅默认把 `dns.nameserver` 绑定在 `#自动选择`（自动测速组后台切去港/日会导致 DNS 与主节点跨区脱节），可以参考下面这份覆写脚本（在 Clash Verge「订阅 → 右键编辑脚本」中配置）：
+
+```javascript
+function main(config, profileName) {
+  const cnDns = ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query"];
+
+  const dns = config.dns || {};
+  dns.ipv6 = false;
+  dns["respect-rules"] = true;
+  dns.nameserver = ["https://1.1.1.1/dns-query"]; // 遵循规则自动走主策略组，不硬绑 #自动选择
+  dns["proxy-server-nameserver"] = cnDns;
+  dns["direct-nameserver"] = cnDns;
+  dns["direct-nameserver-follow-policy"] = true;
+  dns["nameserver-policy"] = Object.assign({}, dns["nameserver-policy"], {
+    "geosite:cn,private": cnDns,
+  });
+
+  config.dns = dns;
+  return config;
+}
+```
+
+---
+
+## 架构与目录结构
+
+```text
+claude-env-guard/
+├── README.md
+├── LICENSE
+├── .gitignore
+├── appsettings.example.json
+├── docs/
+│   └── superpowers/
+│       ├── specs/2026-12-10-claude-env-guard-design.md   # 设计规格文档
+│       └── plans/2026-12-10-claude-env-guard.md          # 分步实施计划
+├── src/
+│   ├── ClaudeEnvGuard.Core/                              # 纯核心类库（可独立单测）
+│   │   ├── Models/
+│   │   │   ├── CheckModels.cs                            # 强类型结果与上下文模型
+│   │   │   └── AppSettings.cs                            # 可选 JSON 配置加载
+│   │   ├── Parsers/
+│   │   │   └── EnvParsers.cs                             # 纯函数解析与判定引擎
+│   │   ├── Checks/
+│   │   │   ├── IEnvCheck.cs                              # 统一检查器接口
+│   │   │   ├── QuickChecks.cs                            # 11 项快速体检检查器
+│   │   │   └── DeepWebRtcCheck.cs                        # 原生 CDP 无头浏览器深度检测
+│   │   ├── Fixes/
+│   │   │   └── FixExecutor.cs                            # 白名单可逆一键修复与提权执行器
+│   │   └── Services/
+│   │       └── EnvCheckOrchestrator.cs                   # 多阶段并发调度与报告导出
+│   └── ClaudeEnvGuard/                                   # WPF 桌面应用层 (MVVM)
+│       ├── App.xaml / App.xaml.cs                        # 应用入口与全局异常兜底
+│       ├── Styles/Theme.xaml                             # Slate Dark 主题样式
+│       ├── ViewModels/
+│       │   ├── RelayCommand.cs                           # 同步/异步命令（带异常保护）
+│       │   ├── CheckItemViewModel.cs                     # 单项卡片视图模型
+│       │   └── MainViewModel.cs                          # 主界面编排与交互逻辑
+│       └── Views/
+│           └── MainWindow.xaml / MainWindow.xaml.cs      # 主窗口界面
+└── tests/
+    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（离线单测 + 实机烟雾测）
+        └── Program.cs
+```
+
+---
+
+## 运行测试
+
+### 1. 离线单元测试（33 项断言，秒级完成）
+
+覆盖 Cloudflare Trace 解析、不支持地区判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释与 `strict-route`、Chrome DoH 识别、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、配置加载与报告生成：
+
+```powershell
+dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
+```
+
+### 2. 实机端到端集成测试（连接真实外网与本机无头 Chrome）
+
+```powershell
+dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj -- --live
+```
+
+---
+
+## 常见问题（FAQ）
+
+**Q1：每次切换代理节点时，程序会自动弹出检测吗？**
+不会。本工具不常驻后台监听节点切换，避免额外资源占用和频繁探测外部检测站；在换完节点或准备开始 Claude 任务前双击运行即可，约 10 秒出全部结果。
+
+**Q2：为什么 `Scamalytics` 有时显示“未能解析分数”？**
+Scamalytics 对短时间高频访问可能触发限流。该项仅作为参考信息（`INFO`），不会阻塞其他核心防泄露检测。
+
+**Q3：为什么不直接在 Chrome 里把安全 DNS 设为强制 Cloudflare（`secure` 模式）？**
+强制 Cloudflare DoH 虽然能防止 Chrome DNS 泄露，但会导致浏览器无法解析公司内网域名。通过 Clash Verge 的 `strict-route: true` 配合 `nameserver-policy`，才能同时做到 0 泄露和内网正常访问。
+
+**Q4：修改系统时区后，为什么已经打开的 Chrome 标签页时间没变？**
+Chromium 会为已打开的渲染进程缓存启动时的系统时区。新建标签页或重启一次 Chrome 后，网页读取到的 `Intl` 时区即会同步更新。
+
+---
+
+## 免责声明
+
+本工具仅用于本地网络配置诊断、DNS/IPv6/WebRTC 隐私泄露自检与系统网络排障学习，不包含任何代理服务、绕过人机验证或自动化账号操作功能。请遵守所在地法律法规及各服务提供商的使用条款（ToS）。

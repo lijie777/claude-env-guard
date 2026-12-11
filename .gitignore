@@ -1,0 +1,17 @@
+# .NET build artifacts
+bin/
+obj/
+publish/
+*.user
+*.suo
+*.cache
+.vs/
+
+# Local private settings (use appsettings.example.json as template)
+appsettings.json
+**/appsettings.json
+
+# OS / Temp
+Thumbs.db
+desktop.ini
+*.log

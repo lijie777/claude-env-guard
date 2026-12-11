@@ -1,0 +1,348 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using ClaudeEnvGuard.Core.Models;
+
+namespace ClaudeEnvGuard.Core.Parsers
+{
+    public static class EnvParsers
+    {
+        private static readonly HashSet<string> UnsupportedRegions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU"
+        };
+
+        private static readonly Dictionary<string, string> IanaToWindowsTimezone = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["America/Los_Angeles"] = "Pacific Standard Time",
+            ["America/Vancouver"] = "Pacific Standard Time",
+            ["America/Denver"] = "Mountain Standard Time",
+            ["America/Phoenix"] = "US Mountain Standard Time",
+            ["America/Chicago"] = "Central Standard Time",
+            ["America/New_York"] = "Eastern Standard Time",
+            ["America/Toronto"] = "Eastern Standard Time",
+            ["America/Anchorage"] = "Alaskan Standard Time",
+            ["Pacific/Honolulu"] = "Hawaiian Standard Time",
+            ["Europe/London"] = "GMT Standard Time",
+            ["Europe/Berlin"] = "W. Europe Standard Time",
+            ["Europe/Frankfurt"] = "W. Europe Standard Time",
+            ["Europe/Amsterdam"] = "W. Europe Standard Time",
+            ["Europe/Paris"] = "Romance Standard Time",
+            ["Europe/Zurich"] = "W. Europe Standard Time",
+            ["Asia/Tokyo"] = "Tokyo Standard Time",
+            ["Asia/Seoul"] = "Korea Standard Time",
+            ["Asia/Singapore"] = "Singapore Standard Time",
+            ["Asia/Taipei"] = "Taipei Standard Time",
+            ["Asia/Shanghai"] = "China Standard Time",
+            ["Asia/Hong_Kong"] = "China Standard Time",
+            ["Australia/Sydney"] = "AUS Eastern Standard Time"
+        };
+
+        private static readonly string[] DomesticDohKeywords =
+        {
+            "alidns.com", "223.5.5.5", "223.6.6.6", "doh.pub", "dnspod", "1.12.12.12", "119.29.29.29", "360.cn", "114dns"
+        };
+
+        public static bool IsUnsupportedRegion(string? countryCode)
+        {
+            if (string.IsNullOrWhiteSpace(countryCode)) return true;
+            return UnsupportedRegions.Contains(countryCode.Trim());
+        }
+
+        public static CloudflareTraceData ParseCloudflareTrace(string content)
+        {
+            string ip = "", loc = "", colo = "";
+            foreach (var raw in (content ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var idx = raw.IndexOf('=');
+                if (idx <= 0) continue;
+                var key = raw.Substring(0, idx).Trim();
+                var val = raw.Substring(idx + 1).Trim();
+                if (key == "ip") ip = val;
+                else if (key == "loc") loc = val;
+                else if (key == "colo") colo = val;
+            }
+            return new CloudflareTraceData { Ip = ip, Loc = loc, Colo = colo };
+        }
+
+        public static IpApiData ParseIpApiJson(string json)
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var status = root.TryGetProperty("status", out var st) ? st.GetString() : null;
+            if (!string.Equals(status, "success", StringComparison.OrdinalIgnoreCase))
+                return new IpApiData { Success = false };
+
+            static string Str(JsonElement r, string name) => r.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.String ? (e.GetString() ?? "") : "";
+            static bool Bool(JsonElement r, string name) => r.TryGetProperty(name, out var e) && (e.ValueKind == JsonValueKind.True || e.ValueKind == JsonValueKind.False) && e.GetBoolean();
+            static int Int(JsonElement r, string name) => r.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var v) ? v : 0;
+
+            return new IpApiData
+            {
+                Success = true,
+                Country = Str(root, "country"),
+                CountryCode = Str(root, "countryCode"),
+                RegionName = Str(root, "regionName"),
+                City = Str(root, "city"),
+                Timezone = Str(root, "timezone"),
+                OffsetSeconds = Int(root, "offset"),
+                Isp = Str(root, "isp"),
+                As = Str(root, "as"),
+                Mobile = Bool(root, "mobile"),
+                Proxy = Bool(root, "proxy"),
+                Hosting = Bool(root, "hosting")
+            };
+        }
+
+        public static int? ParseScamalyticsScore(string html)
+        {
+            if (string.IsNullOrWhiteSpace(html)) return null;
+            var m = Regex.Match(html, @"Fraud Score:\s*(\d+)", RegexOptions.IgnoreCase);
+            if (m.Success && int.TryParse(m.Groups[1].Value, out var score))
+                return score;
+            return null;
+        }
+
+        public static string? MapIanaToWindowsTimezone(string? iana)
+        {
+            if (string.IsNullOrWhiteSpace(iana)) return null;
+            return IanaToWindowsTimezone.TryGetValue(iana.Trim(), out var winId) ? winId : null;
+        }
+
+        public static double CalculateTimezoneDiffHours(int systemOffsetSeconds, int targetOffsetSeconds)
+        {
+            return Math.Round((systemOffsetSeconds - targetOffsetSeconds) / 3600.0, 1);
+        }
+
+        public static List<BashWsDnsEntry> ParseBashWsDnsJson(string json)
+        {
+            var list = new List<BashWsDnsEntry>();
+            if (string.IsNullOrWhiteSpace(json)) return list;
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.ValueKind != JsonValueKind.Array) return list;
+                foreach (var item in doc.RootElement.EnumerateArray())
+                {
+                    if (!item.TryGetProperty("type", out var t) || !string.Equals(t.GetString(), "dns", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    list.Add(new BashWsDnsEntry
+                    {
+                        Ip = item.TryGetProperty("ip", out var ip) ? (ip.GetString() ?? "") : "",
+                        Country = item.TryGetProperty("country", out var c) ? (c.GetString() ?? "") : "",
+                        Org = item.TryGetProperty("org", out var o) ? (o.GetString() ?? "") : ""
+                    });
+                }
+            }
+            catch
+            {
+                return new List<BashWsDnsEntry>();
+            }
+            return list;
+        }
+
+        public static DnsLeakAssessment AssessDnsEntries(IReadOnlyList<BashWsDnsEntry> entries, string? expectedCountryCode)
+        {
+            if (entries.Count == 0)
+            {
+                return new DnsLeakAssessment
+                {
+                    Status = CheckStatus.Warn,
+                    Summary = "未捕获到 DNS 记录（可重试或运行 WebRTC 深度检测）",
+                    Detail = "bash.ws 未返回有效 DNS 探测条目。",
+                    TotalCount = 0,
+                    CnCount = 0
+                };
+            }
+
+            var cnEntries = entries.Where(e => string.Equals(e.Country, "cn", StringComparison.OrdinalIgnoreCase)).ToList();
+            var countries = entries.Select(e => e.Country.ToUpperInvariant()).Where(c => !string.IsNullOrWhiteSpace(c)).Distinct().OrderBy(c => c).ToList();
+            var orgs = entries.Select(e => e.Org).Where(o => !string.IsNullOrWhiteSpace(o)).Distinct().OrderBy(o => o).ToList();
+            var detail = string.Join(Environment.NewLine, entries.Select(e => $"{e.Ip}  [{e.Country.ToUpperInvariant()}]  {e.Org}"));
+
+            if (cnEntries.Count > 0)
+            {
+                var cnDesc = string.Join(", ", cnEntries.Take(3).Select(e => $"{e.Ip}({e.Org})"));
+                return new DnsLeakAssessment
+                {
+                    Status = CheckStatus.Fail,
+                    Summary = $"发现 {cnEntries.Count} 个中国 DNS 泄露：{cnDesc}",
+                    Detail = detail,
+                    TotalCount = entries.Count,
+                    CnCount = cnEntries.Count
+                };
+            }
+
+            if (!string.IsNullOrWhiteSpace(expectedCountryCode))
+            {
+                var expected = expectedCountryCode.Trim().ToUpperInvariant();
+                if (!countries.Contains(expected) || countries.Count > 1)
+                {
+                    return new DnsLeakAssessment
+                    {
+                        Status = CheckStatus.Warn,
+                        Summary = $"0 中国 DNS，但 DNS 地区 [{string.Join(", ", countries)}] 与出口国 [{expected}] 不完全一致",
+                        Detail = detail,
+                        TotalCount = entries.Count,
+                        CnCount = 0
+                    };
+                }
+            }
+
+            return new DnsLeakAssessment
+            {
+                Status = CheckStatus.Ok,
+                Summary = $"0 中国 DNS，全部 {entries.Count} 条均在 [{string.Join(", ", countries)}] ({string.Join(", ", orgs)})",
+                Detail = detail,
+                TotalCount = entries.Count,
+                CnCount = 0
+            };
+        }
+
+        public static bool? ParseClashStrictRoute(string yamlContent)
+        {
+            if (string.IsNullOrWhiteSpace(yamlContent)) return null;
+            bool inTun = false;
+            foreach (var raw in yamlContent.Split(new[] { '\r', '\n' }))
+            {
+                var trimmed = raw.TrimStart();
+                if (trimmed.StartsWith("#", StringComparison.Ordinal)) continue;
+
+                if (Regex.IsMatch(raw, @"^[a-zA-Z0-9_-]+:"))
+                {
+                    inTun = raw.StartsWith("tun:", StringComparison.Ordinal);
+                    continue;
+                }
+                if (inTun)
+                {
+                    var m = Regex.Match(raw, @"^\s+strict-route:\s*(true|false)\b", RegexOptions.IgnoreCase);
+                    if (m.Success)
+                        return string.Equals(m.Groups[1].Value, "true", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            return null;
+        }
+
+        public static ChromeConfigSummary ParseChromeConfigs(string? localStateJson, string? prefsJson)
+        {
+            if (string.IsNullOrWhiteSpace(localStateJson) && string.IsNullOrWhiteSpace(prefsJson))
+                return new ChromeConfigSummary { Found = false };
+
+            string? dohMode = null, dohTemplates = null, languages = null, proxyMode = null;
+
+            if (!string.IsNullOrWhiteSpace(localStateJson))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(localStateJson);
+                    if (doc.RootElement.TryGetProperty("dns_over_https", out var doh) && doh.ValueKind == JsonValueKind.Object)
+                    {
+                        if (doh.TryGetProperty("mode", out var m) && m.ValueKind == JsonValueKind.String) dohMode = m.GetString();
+                        if (doh.TryGetProperty("templates", out var t) && t.ValueKind == JsonValueKind.String) dohTemplates = t.GetString();
+                    }
+                }
+                catch { }
+            }
+
+            if (!string.IsNullOrWhiteSpace(prefsJson))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(prefsJson);
+                    if (doc.RootElement.TryGetProperty("intl", out var intl) && intl.ValueKind == JsonValueKind.Object)
+                    {
+                        if (intl.TryGetProperty("accept_languages", out var lang) && lang.ValueKind == JsonValueKind.String)
+                            languages = lang.GetString();
+                    }
+                    if (doc.RootElement.TryGetProperty("proxy", out var proxy) && proxy.ValueKind == JsonValueKind.Object)
+                    {
+                        if (proxy.TryGetProperty("mode", out var pm) && pm.ValueKind == JsonValueKind.String)
+                            proxyMode = pm.GetString();
+                    }
+                }
+                catch { }
+            }
+
+            return new ChromeConfigSummary
+            {
+                Found = true,
+                DohMode = dohMode,
+                DohTemplates = dohTemplates,
+                AcceptLanguages = languages,
+                ProxyMode = proxyMode
+            };
+        }
+
+        public static bool IsDomesticDohTemplate(string? templates)
+        {
+            if (string.IsNullOrWhiteSpace(templates)) return false;
+            return DomesticDohKeywords.Any(k => templates.Contains(k, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static bool IsPrivateIpv4(string? ipStr)
+        {
+            if (!IPAddress.TryParse(ipStr, out var ip)) return false;
+            var b = ip.GetAddressBytes();
+            if (b.Length != 4) return false;
+            return b[0] == 10
+                || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+                || (b[0] == 192 && b[1] == 168);
+        }
+
+        public static IpLeakWebRtcReport ParseIpLeakPageText(string bodyText)
+        {
+            var report = new IpLeakWebRtcReport();
+            if (string.IsNullOrWhiteSpace(bodyText)) return report;
+
+            var lines = bodyText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                                .Select(l => l.Trim())
+                                .Where(l => l.Length > 0)
+                                .ToList();
+
+            int webrtcIdx = lines.FindIndex(l => l.Contains("WebRTC detection", StringComparison.OrdinalIgnoreCase));
+            int dnsIdx = lines.FindIndex(l => l.StartsWith("DNS Addresses", StringComparison.OrdinalIgnoreCase));
+            int torrentIdx = lines.FindIndex(l => l.StartsWith("Torrent Address detection", StringComparison.OrdinalIgnoreCase));
+
+            if (webrtcIdx >= 0)
+            {
+                int end = dnsIdx > webrtcIdx ? dnsIdx : Math.Min(lines.Count, webrtcIdx + 15);
+                for (int i = webrtcIdx + 1; i < end; i++)
+                {
+                    var line = lines[i];
+                    if (line.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+                        report.WebRtcMdnsHosts.Add(line);
+                    else if (IPAddress.TryParse(line, out _) && !report.WebRtcPublicIps.Contains(line))
+                        report.WebRtcPublicIps.Add(line);
+                }
+            }
+
+            if (dnsIdx >= 0)
+            {
+                int end = torrentIdx > dnsIdx ? torrentIdx : Math.Min(lines.Count, dnsIdx + 120);
+                for (int i = dnsIdx + 1; i < end; i++)
+                {
+                    var line = lines[i];
+                    if (line.StartsWith("If you are now connected", StringComparison.OrdinalIgnoreCase)) break;
+                    if (IPAddress.TryParse(line, out _))
+                    {
+                        var country = (i + 1 < end) ? lines[i + 1] : "";
+                        var org = (i + 2 < end) ? lines[i + 2] : "";
+                        var formatted = $"{line} | {country} | {org}";
+                        report.DnsLines.Add(formatted);
+                        if (country.Contains("China", StringComparison.OrdinalIgnoreCase)
+                            || org.Contains("China", StringComparison.OrdinalIgnoreCase)
+                            || org.Contains("CHINATELECOM", StringComparison.OrdinalIgnoreCase))
+                        {
+                            report.ChinaDnsLines.Add(formatted);
+                        }
+                    }
+                }
+            }
+
+            return report;
+        }
+    }
+}

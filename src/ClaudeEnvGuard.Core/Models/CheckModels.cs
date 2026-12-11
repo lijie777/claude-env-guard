@@ -1,0 +1,117 @@
+using System;
+using System.Collections.Generic;
+
+namespace ClaudeEnvGuard.Core.Models
+{
+    public enum CheckStatus
+    {
+        Pending,
+        Running,
+        Ok,
+        Info,
+        Warn,
+        Fail
+    }
+
+    public enum CheckCategory
+    {
+        RedLine,
+        IpAndEnv,
+        Compatibility
+    }
+
+    public enum FixActionType
+    {
+        None,
+        DisableSmartDns,
+        SyncTimezone,
+        RestoreBeijingTimezone,
+        DisableIpv6,
+        DisableSystemProxy,
+        OpenClashVergeGuide
+    }
+
+    public sealed class CheckItemResult
+    {
+        public string Id { get; init; } = "";
+        public string Title { get; init; } = "";
+        public CheckCategory Category { get; init; }
+        public CheckStatus Status { get; init; } = CheckStatus.Pending;
+        public string Summary { get; init; } = "";
+        public string Detail { get; init; } = "";
+        public FixActionType FixAction { get; init; } = FixActionType.None;
+        public string FixLabel { get; init; } = "";
+        public string? FixPayload { get; init; }
+    }
+
+    public sealed class EnvContext
+    {
+        public string? ExitIp { get; set; }
+        public string? CloudflareLoc { get; set; }
+        public string? CloudflareColo { get; set; }
+        public string? CountryCode { get; set; }
+        public string? CountryName { get; set; }
+        public string? RegionCity { get; set; }
+        public string? IanaTimezone { get; set; }
+        public int? TargetUtcOffsetSeconds { get; set; }
+        public int? ScamalyticsScore { get; set; }
+        public string? DnsShortSummary { get; set; }
+        public List<string> ActivePhysicalAdapters { get; } = new();
+    }
+
+    public sealed class CloudflareTraceData
+    {
+        public string Ip { get; init; } = "";
+        public string Loc { get; init; } = "";
+        public string Colo { get; init; } = "";
+    }
+
+    public sealed class IpApiData
+    {
+        public bool Success { get; init; }
+        public string Country { get; init; } = "";
+        public string CountryCode { get; init; } = "";
+        public string RegionName { get; init; } = "";
+        public string City { get; init; } = "";
+        public string Timezone { get; init; } = "";
+        public int OffsetSeconds { get; init; }
+        public string Isp { get; init; } = "";
+        public string As { get; init; } = "";
+        public bool Mobile { get; init; }
+        public bool Proxy { get; init; }
+        public bool Hosting { get; init; }
+    }
+
+    public sealed class BashWsDnsEntry
+    {
+        public string Ip { get; init; } = "";
+        public string Country { get; init; } = "";
+        public string Org { get; init; } = "";
+    }
+
+    public sealed class DnsLeakAssessment
+    {
+        public CheckStatus Status { get; init; }
+        public string Summary { get; init; } = "";
+        public string Detail { get; init; } = "";
+        public int TotalCount { get; init; }
+        public int CnCount { get; init; }
+    }
+
+    public sealed class ChromeConfigSummary
+    {
+        public bool Found { get; init; }
+        public string? DohMode { get; init; }
+        public string? DohTemplates { get; init; }
+        public string? AcceptLanguages { get; init; }
+        public string? ProxyMode { get; init; }
+    }
+
+    public sealed class IpLeakWebRtcReport
+    {
+        public List<string> WebRtcPublicIps { get; init; } = new();
+        public List<string> WebRtcMdnsHosts { get; init; } = new();
+        public List<string> DnsLines { get; init; } = new();
+        public List<string> ChinaDnsLines { get; init; } = new();
+    }
+}
