@@ -130,13 +130,16 @@ Torrent Address detection";
             Assert(!FixExecutor.IsValidWindowsTimezoneId("Pacific'; calc.exe; '"), "IsValidWindowsTimezoneId blocks injection payload");
             Assert(FixExecutor.FilterExistingAdapters("FakeAdapter'; calc.exe; '").Count == 0, "FilterExistingAdapters rejects non-existent/injected adapter names");
 
-            // 10. AppSettings loading & report formatting
+            // 10. AppSettings loading, ClaudeWorkDir fallback & report formatting
             var tempCfg = Path.Combine(Path.GetTempPath(), "claude_env_guard_test_" + Guid.NewGuid().ToString("N") + ".json");
             try
             {
-                File.WriteAllText(tempCfg, "{\"InternalHost\":\"gitlab.internal.example.com\"}");
+                File.WriteAllText(tempCfg, "{\"InternalHost\":\"gitlab.internal.example.com\",\"ClaudeWorkDir\":\"%TEMP%\"}");
                 var loaded = AppSettings.Load(tempCfg);
                 Assert(loaded.InternalHost == "gitlab.internal.example.com", "AppSettings.Load reads custom InternalHost");
+                Assert(Directory.Exists(loaded.ClaudeWorkDir), "AppSettings.Load expands ClaudeWorkDir env var");
+                Assert(FixExecutor.ResolveSafeWorkDir(loaded.ClaudeWorkDir) == loaded.ClaudeWorkDir, "ResolveSafeWorkDir uses existing configured directory");
+                Assert(FixExecutor.ResolveSafeWorkDir(@"Z:\nonexistent_dir_xyz") == Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ResolveSafeWorkDir falls back to user profile");
             }
             finally
             {

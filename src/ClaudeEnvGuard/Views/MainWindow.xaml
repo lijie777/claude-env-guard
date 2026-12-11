@@ -124,70 +124,100 @@
                 BorderBrush="{StaticResource BorderDefault}"
                 BorderThickness="1"
                 CornerRadius="12"
-                Padding="18,16"
+                Padding="18,16,18,12"
                 Margin="0,0,0,12">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="6" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
 
-                <!-- Left Color Strip -->
-                <Border Grid.Column="0" Background="{Binding BannerAccent}" CornerRadius="3" Margin="0,2,0,2" />
+                    <!-- Left Color Strip -->
+                    <Border Grid.Column="0" Background="{Binding BannerAccent}" CornerRadius="3" Margin="0,2,0,2" />
 
-                <!-- Status Headline + Summary Pills -->
-                <StackPanel Grid.Column="1" Margin="14,0,16,0">
-                    <TextBlock Text="{Binding BannerTitle}"
-                               Foreground="{StaticResource TextPrimary}"
-                               FontSize="17" FontWeight="Bold"
-                               TextWrapping="Wrap" />
-                    <TextBlock Text="{Binding BannerSubTitle}"
-                               Foreground="{StaticResource TextSecondary}"
-                               FontSize="12.5" Margin="0,4,0,10"
-                               TextWrapping="Wrap" />
+                    <!-- Status Headline + Summary Pills -->
+                    <StackPanel Grid.Column="1" Margin="14,0,16,0">
+                        <TextBlock Text="{Binding BannerTitle}"
+                                   Foreground="{StaticResource TextPrimary}"
+                                   FontSize="17" FontWeight="Bold"
+                                   TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding BannerSubTitle}"
+                                   Foreground="{StaticResource TextSecondary}"
+                                   FontSize="12.5" Margin="0,4,0,10"
+                                   TextWrapping="Wrap" />
 
-                    <WrapPanel>
-                        <Border Background="{StaticResource BgSubtle}" BorderBrush="{StaticResource BorderDefault}" BorderThickness="1" CornerRadius="12" Padding="10,4" Margin="0,0,8,4">
-                            <TextBlock Text="{Binding PillIp}" Foreground="{StaticResource TextPrimary}" FontSize="12" />
-                        </Border>
-                        <Border Background="{StaticResource BgSubtle}" BorderBrush="{StaticResource BorderDefault}" BorderThickness="1" CornerRadius="12" Padding="10,4" Margin="0,0,8,4">
-                            <TextBlock Text="{Binding PillScam}" Foreground="{StaticResource TextPrimary}" FontSize="12" />
-                        </Border>
-                        <Border Background="{StaticResource BgSubtle}" BorderBrush="{StaticResource BorderDefault}" BorderThickness="1" CornerRadius="12" Padding="10,4" Margin="0,0,8,4">
-                            <TextBlock Text="{Binding PillDns}" Foreground="{StaticResource TextPrimary}" FontSize="12" />
-                        </Border>
-                    </WrapPanel>
-                </StackPanel>
-
-                <!-- Right Primary Actions -->
-                <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                    <Button Content="重新快速体检"
-                            Style="{StaticResource PrimaryButton}"
-                            Command="{Binding RunQuickCommand}"
-                            Margin="0,0,0,8" />
-                    <StackPanel Orientation="Horizontal">
-                        <Button Content="WebRTC 深度检测"
-                                Style="{StaticResource SecondaryButton}"
-                                Command="{Binding RunDeepWebRtcCommand}"
-                                Margin="0,0,8,0" />
-                        <Button Content="复制报告"
-                                Style="{StaticResource SecondaryButton}"
-                                Command="{Binding CopyReportCommand}" />
+                        <WrapPanel>
+                            <Border Background="{StaticResource BgSubtle}" BorderBrush="{StaticResource BorderDefault}" BorderThickness="1" CornerRadius="12" Padding="10,4" Margin="0,0,8,4">
+                                <TextBlock Text="{Binding PillIp}" Foreground="{StaticResource TextPrimary}" FontSize="12" />
+                            </Border>
+                            <Border Background="{StaticResource BgSubtle}" BorderBrush="{StaticResource BorderDefault}" BorderThickness="1" CornerRadius="12" Padding="10,4" Margin="0,0,8,4">
+                                <TextBlock Text="{Binding PillScam}" Foreground="{StaticResource TextPrimary}" FontSize="12" />
+                            </Border>
+                            <Border Background="{StaticResource BgSubtle}" BorderBrush="{StaticResource BorderDefault}" BorderThickness="1" CornerRadius="12" Padding="10,4" Margin="0,0,8,4">
+                                <TextBlock Text="{Binding PillDns}" Foreground="{StaticResource TextPrimary}" FontSize="12" />
+                            </Border>
+                        </WrapPanel>
                     </StackPanel>
-                </StackPanel>
+
+                    <!-- Right Primary Actions -->
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                        <Button Content="重新快速体检"
+                                Style="{StaticResource PrimaryButton}"
+                                Command="{Binding RunQuickCommand}"
+                                Margin="0,0,0,8" />
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="WebRTC 深度检测"
+                                    Style="{StaticResource SecondaryButton}"
+                                    Command="{Binding RunDeepWebRtcCommand}"
+                                    Margin="0,0,8,0" />
+                            <Button Content="复制报告"
+                                    Style="{StaticResource SecondaryButton}"
+                                    Command="{Binding CopyReportCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Quick Launch Bar (Unlocked when 0 Red-Line Failures) -->
+                <Border BorderBrush="#2A3A52" BorderThickness="0,1,0,0" Margin="0,10,0,0" Padding="0,10,0,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock Grid.Column="0"
+                                   Text="{Binding LaunchGateHint}"
+                                   Foreground="{StaticResource TextSecondary}"
+                                   FontSize="12.5"
+                                   VerticalAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,12,0" />
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                            <Button Content="打开 claude.ai"
+                                    Style="{StaticResource SuccessButton}"
+                                    Command="{Binding LaunchClaudeWebCommand}"
+                                    ToolTip="{Binding LaunchGateHint}"
+                                    Margin="0,0,8,0" />
+                            <Button Content="启动 Claude Code CLI"
+                                    Style="{StaticResource SuccessButton}"
+                                    Command="{Binding LaunchClaudeCliCommand}"
+                                    ToolTip="{Binding LaunchGateHint}" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
 
                 <!-- Subtle Busy Progress Bar -->
-                <ProgressBar Grid.Column="0" Grid.ColumnSpan="3"
-                             IsIndeterminate="True"
+                <ProgressBar IsIndeterminate="True"
                              Height="3"
-                             VerticalAlignment="Bottom"
-                             Margin="0,12,0,-16"
+                             Margin="0,10,0,-12"
                              Background="Transparent"
                              Foreground="{StaticResource AccentBlue}"
                              BorderThickness="0"
                              Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" />
-            </Grid>
+            </StackPanel>
         </Border>
 
         <!-- Row 1: Optional Feedback Toast Bar -->

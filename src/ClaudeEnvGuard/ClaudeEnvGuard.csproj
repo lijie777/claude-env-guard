@@ -7,7 +7,7 @@
     <LangVersion>9.0</LangVersion>
     <AssemblyName>ClaudeEnvGuard</AssemblyName>
     <RootNamespace>ClaudeEnvGuard</RootNamespace>
-    <Version>1.0.2</Version>
+    <Version>1.0.3</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

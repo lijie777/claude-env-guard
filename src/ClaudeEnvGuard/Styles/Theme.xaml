@@ -73,6 +73,39 @@
         </Setter>
     </Style>
 
+    <!-- Success Launch Button -->
+    <Style x:Key="SuccessButton" TargetType="Button">
+        <Setter Property="Background" Value="#059669" />
+        <Setter Property="Foreground" Value="White" />
+        <Setter Property="BorderBrush" Value="#10B981" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="13,6" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="border" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="border" Property="Background" Value="#047857" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="border" Property="Background" Value="#1E293B" />
+                            <Setter TargetName="border" Property="BorderBrush" Value="#334155" />
+                            <Setter Property="Foreground" Value="#64748B" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- Fix Action Button -->
     <Style x:Key="FixButton" TargetType="Button">
         <Setter Property="Background" Value="#7C2D12" />

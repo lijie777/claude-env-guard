@@ -193,6 +193,91 @@ namespace ClaudeEnvGuard.Core.Fixes
             return candidates.FirstOrDefault(File.Exists);
         }
 
+        public static string ResolveSafeWorkDir(string? configuredWorkDir)
+        {
+            if (!string.IsNullOrWhiteSpace(configuredWorkDir) && Directory.Exists(configuredWorkDir))
+                return configuredWorkDir;
+            return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        }
+
+        public static FixOutcome LaunchClaudeWeb()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = "https://claude.ai", UseShellExecute = true });
+                return new FixOutcome { Success = true, Message = "已在默认浏览器打开 https://claude.ai。" };
+            }
+            catch (Exception ex)
+            {
+                return new FixOutcome { Success = false, Message = $"打开 claude.ai 失败：{ex.Message}" };
+            }
+        }
+
+        public static FixOutcome LaunchClaudeCodeCli(string? configuredWorkDir = null)
+        {
+            var claudeExe = FindExecutableOnPath("claude.exe", "claude.cmd")
+                            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "claude.exe");
+            if (!File.Exists(claudeExe))
+            {
+                return new FixOutcome
+                {
+                    Success = false,
+                    Message = "未检测到本地安装的 Claude Code CLI（未找到 claude 命令）。"
+                };
+            }
+
+            var workDir = ResolveSafeWorkDir(configuredWorkDir);
+            try
+            {
+                var wtExe = FindExecutableOnPath("wt.exe");
+                if (!string.IsNullOrWhiteSpace(wtExe))
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = wtExe,
+                        Arguments = $"-d \"{workDir}\" powershell.exe -NoExit -Command \"claude\"",
+                        UseShellExecute = true
+                    });
+                }
+                else
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "powershell.exe",
+                        Arguments = "-NoExit -Command \"claude\"",
+                        WorkingDirectory = workDir,
+                        UseShellExecute = true
+                    });
+                }
+
+                return new FixOutcome { Success = true, Message = $"已启动 Claude Code CLI（工作目录：{workDir}）。" };
+            }
+            catch (Exception ex)
+            {
+                return new FixOutcome { Success = false, Message = $"启动 Claude Code CLI 失败：{ex.Message}" };
+            }
+        }
+
+        private static string? FindExecutableOnPath(params string[] names)
+        {
+            var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (var dir in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = dir.Trim().Trim('"');
+                if (string.IsNullOrWhiteSpace(trimmed)) continue;
+                foreach (var name in names)
+                {
+                    try
+                    {
+                        var full = Path.Combine(trimmed, name);
+                        if (File.Exists(full)) return full;
+                    }
+                    catch { }
+                }
+            }
+            return null;
+        }
+
         private static async Task<(bool Ok, string Error)> RunPowerShellCommandAsync(string command, bool requireAdmin)
         {
             return await Task.Run(() =>

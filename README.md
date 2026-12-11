@@ -43,7 +43,7 @@
   - **启动自动快速体检（并发执行，约 5～12 秒）**：11 项系统与网络指标并行探测，完成一项立刻刷新卡片。
   - **按需 WebRTC 深度检测（约 10～12 秒）**：直接驱动本机已安装的 Chrome / Edge 无头实例（原生 `ClientWebSocket` CDP 协议，无需 Playwright 或 Electron），实测 `https://ipleak.net` 的真实 WebRTC mDNS/公网 IP 与浏览器端 DNS 列表，结束后自动销毁无头进程树与临时目录。
 - **白名单可逆一键修复**：默认以**普通权限**启动（不弹烦人的 UAC 窗口）；仅点击需要管理员权限的修复按钮时按需触发单次 UAC 提权，所有修复项均经过系统白名单校验且完全可逆。
-- **现代深色仪表盘**：按「红线防泄露」「IP 信誉与环境一致性」「本地兼容项」三组分层展示；点击任意卡片可展开/复制完整原始明细，支持一键复制纯文本诊断报告。
+- **现代深色仪表盘 + 红线门控启动条**：按「红线防泄露」「IP 信誉与环境一致性」「本地兼容项」三组分层展示；体检完成且 **0 红线失败** 后，顶部自动解锁翠绿色 **「打开 claude.ai」** 与 **「启动 Claude Code CLI」** 按钮（有高风险红项时自动锁定防误触）。点击任意卡片可展开/复制完整原始明细，支持一键复制纯文本诊断报告。
 
 ---
 
@@ -128,11 +128,13 @@ dotnet publish src/ClaudeEnvGuard/ClaudeEnvGuard.csproj -c Release -r win-x64 --
 ```json
 {
   "InternalHost": "gitlab.internal.example.com",
+  "ClaudeWorkDir": "D:\\work",
   "ClashConfigPath": "%APPDATA%\\io.github.clash-verge-rev.clash-verge-rev\\clash-verge.yaml"
 }
 ```
 
 - `InternalHost`：留空 `""` 时自动跳过内网检查；填入内网域名后，每次体检都会核验它仍能正常解析为私有内网 IP，确保防泄露配置没有误伤内网访问。
+- `ClaudeWorkDir`：可选，指定点击「启动 Claude Code CLI」时的默认工作目录（留空则默认打开用户主目录 `%USERPROFILE%`）。
 - `ClashConfigPath`：支持 `%APPDATA%` 等环境变量展开，默认为 Clash Verge Rev 的 `clash-verge.yaml`。
 
 > `appsettings.json` 已被加入 `.gitignore`，避免提交私人内网域名。

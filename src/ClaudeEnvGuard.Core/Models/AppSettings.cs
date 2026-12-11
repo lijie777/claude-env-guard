@@ -7,6 +7,7 @@ namespace ClaudeEnvGuard.Core.Models
     public sealed class AppSettings
     {
         public string InternalHost { get; set; } = "";
+        public string ClaudeWorkDir { get; set; } = "";
         public string ClashConfigPath { get; set; } = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "io.github.clash-verge-rev.clash-verge-rev",
@@ -23,6 +24,8 @@ namespace ClaudeEnvGuard.Core.Models
                 using var doc = JsonDocument.Parse(json);
                 if (doc.RootElement.TryGetProperty("InternalHost", out var hostEl) && hostEl.ValueKind == JsonValueKind.String)
                     settings.InternalHost = hostEl.GetString()?.Trim() ?? "";
+                if (doc.RootElement.TryGetProperty("ClaudeWorkDir", out var dirEl) && dirEl.ValueKind == JsonValueKind.String)
+                    settings.ClaudeWorkDir = Environment.ExpandEnvironmentVariables(dirEl.GetString()?.Trim() ?? "");
                 if (doc.RootElement.TryGetProperty("ClashConfigPath", out var clashEl) && clashEl.ValueKind == JsonValueKind.String)
                 {
                     var expanded = Environment.ExpandEnvironmentVariables(clashEl.GetString()?.Trim() ?? "");

@@ -29,6 +29,9 @@ namespace ClaudeEnvGuard.ViewModels
         private bool _isQuickRunning;
         private bool _isDeepRunning;
         private bool _isFixing;
+        private bool _hasCompletedQuickCheck;
+        private int _lastFailCount;
+        private int _lastWarnCount;
         private string _bannerTitle = "准备就绪，正在启动快速体检...";
         private string _bannerSubTitle = "检测 TUN、DNS 泄露、IPv6、Cloudflare 接入与时区一致性";
         private Brush _bannerAccent = Freeze("#3B82F6");
@@ -50,6 +53,8 @@ namespace ClaudeEnvGuard.ViewModels
         public RelayCommand OpenClashCommand { get; }
         public RelayCommand OpenIpLeakCommand { get; }
         public RelayCommand ToggleExpandCommand { get; }
+        public RelayCommand LaunchClaudeWebCommand { get; }
+        public RelayCommand LaunchClaudeCliCommand { get; }
 
         public bool IsAdmin { get; } = FixExecutor.IsRunningAsAdministrator();
         public string AdminBadgeText => IsAdmin ? "管理员模式" : "标准权限（修复时按需提权）";
@@ -88,6 +93,16 @@ namespace ClaudeEnvGuard.ViewModels
                 if (p is CheckItemViewModel vm && vm.HasDetail)
                     vm.IsExpanded = !vm.IsExpanded;
             });
+            LaunchClaudeWebCommand = new RelayCommand(_ =>
+            {
+                var res = FixExecutor.LaunchClaudeWeb();
+                ToastMessage = res.Message;
+            }, _ => IsSafeToLaunchClaude);
+            LaunchClaudeCliCommand = new RelayCommand(_ =>
+            {
+                var res = FixExecutor.LaunchClaudeCodeCli(_settings.ClaudeWorkDir);
+                ToastMessage = res.Message;
+            }, _ => IsSafeToLaunchClaude);
         }
 
         public bool IsQuickRunning
@@ -100,6 +115,7 @@ namespace ClaudeEnvGuard.ViewModels
                 OnPropertyChanged(nameof(IsBusy));
                 RunQuickCommand.RaiseCanExecuteChanged();
                 FixItemCommand.RaiseCanExecuteChanged();
+                NotifyLaunchStateChanged();
             }
         }
 
@@ -129,6 +145,24 @@ namespace ClaudeEnvGuard.ViewModels
         }
 
         public bool IsBusy => IsQuickRunning || IsDeepRunning || IsFixing;
+        public bool IsSafeToLaunchClaude => _hasCompletedQuickCheck && !IsQuickRunning && _lastFailCount == 0;
+        public string LaunchGateHint => IsQuickRunning
+            ? "正在体检中，完成后自动解锁启动按钮..."
+            : !_hasCompletedQuickCheck
+                ? "等待首次快速体检完成..."
+                : _lastFailCount > 0
+                    ? $"检测到 {_lastFailCount} 项高风险红线问题，已锁定启动按钮（请先修复）"
+                    : _lastWarnCount > 0
+                        ? $"核心红线已通过（有 {_lastWarnCount} 项次要提示），可直接启动 Claude"
+                        : "环境全绿，可一键启动 Claude 网页版或 Claude Code CLI";
+
+        private void NotifyLaunchStateChanged()
+        {
+            OnPropertyChanged(nameof(IsSafeToLaunchClaude));
+            OnPropertyChanged(nameof(LaunchGateHint));
+            LaunchClaudeWebCommand.RaiseCanExecuteChanged();
+            LaunchClaudeCliCommand.RaiseCanExecuteChanged();
+        }
 
         public string BannerTitle { get => _bannerTitle; private set { _bannerTitle = value; OnPropertyChanged(); } }
         public string BannerSubTitle { get => _bannerSubTitle; private set { _bannerSubTitle = value; OnPropertyChanged(); } }
@@ -175,6 +209,7 @@ namespace ClaudeEnvGuard.ViewModels
                 }, ct);
 
                 _lastContext = ctx;
+                _hasCompletedQuickCheck = true;
                 sw.Stop();
                 RefreshSummaryBanner(ctx, sw.Elapsed);
             }
@@ -287,6 +322,9 @@ namespace ClaudeEnvGuard.ViewModels
             var all = _itemMap.Values.ToList();
             var fails = all.Count(x => x.Status == CheckStatus.Fail);
             var warns = all.Count(x => x.Status == CheckStatus.Warn);
+            _lastFailCount = fails;
+            _lastWarnCount = warns;
+            NotifyLaunchStateChanged();
 
             if (fails > 0)
             {
