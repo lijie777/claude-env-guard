@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:ClaudeEnvGuard.ViewModels"
         Title="ClaudeEnvGuard — Claude 使用环境检测与修复"
+        Icon="pack://application:,,,/Assets/app.ico"
         Width="940" Height="740"
         MinWidth="780" MinHeight="580"
         WindowStartupLocation="CenterScreen"
