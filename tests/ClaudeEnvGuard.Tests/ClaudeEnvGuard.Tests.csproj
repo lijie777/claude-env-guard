@@ -2,10 +2,12 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net5.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <LangVersion>9.0</LangVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\ClaudeEnvGuard.Core\ClaudeEnvGuard.Core.csproj" />
+    <ProjectReference Include="..\..\src\ClaudeEnvGuard\ClaudeEnvGuard.csproj" />
   </ItemGroup>
 </Project>

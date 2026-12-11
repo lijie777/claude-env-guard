@@ -68,6 +68,7 @@ namespace ClaudeEnvGuard.Core.Fixes
                 FixActionType.DisableIpv6 => RunDisableIpv6Async(payload),
                 FixActionType.DisableSystemProxy => Task.FromResult(RunDisableSystemProxy()),
                 FixActionType.OpenClashVergeGuide => Task.FromResult(OpenClashVerge()),
+                FixActionType.OpenChromeSettings => Task.FromResult(OpenChromeSettings(payload)),
                 _ => Task.FromResult(new FixOutcome { Success = false, Message = "该检查项暂无自动修复动作。" })
             };
         }
@@ -170,6 +171,47 @@ namespace ClaudeEnvGuard.Core.Fixes
                     Success = false,
                     Message = $"未能自动唤醒 Clash Verge（{ex.Message}），请手动打开：设置 → TUN 模式小齿轮 → 开启「严格路由」。"
                 };
+            }
+        }
+
+        public static FixOutcome OpenChromeSettings(string? chromeSettingsUrl)
+        {
+            var url = string.IsNullOrWhiteSpace(chromeSettingsUrl)
+                      || !chromeSettingsUrl.StartsWith("chrome://settings/", StringComparison.OrdinalIgnoreCase)
+                ? "chrome://settings/languages"
+                : chromeSettingsUrl.Trim();
+
+            try
+            {
+                var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                var progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                var progFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+                var chromeExe = new[]
+                {
+                    Path.Combine(progFiles, "Google", "Chrome", "Application", "chrome.exe"),
+                    Path.Combine(progFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
+                    Path.Combine(localApp, "Google", "Chrome", "Application", "chrome.exe")
+                }.FirstOrDefault(File.Exists);
+
+                if (chromeExe != null)
+                {
+                    Process.Start(new ProcessStartInfo { FileName = chromeExe, Arguments = url, UseShellExecute = true });
+                    return new FixOutcome
+                    {
+                        Success = true,
+                        Message = $"已在 Chrome 打开 {url}（修改完成并关闭设置页后，点「重新快速体检」确认）。"
+                    };
+                }
+
+                return new FixOutcome
+                {
+                    Success = false,
+                    Message = $"未找到 Chrome 安装路径，请手动在 Chrome 地址栏访问：{url}"
+                };
+            }
+            catch (Exception ex)
+            {
+                return new FixOutcome { Success = false, Message = $"打开 Chrome 设置失败：{ex.Message}，请手动访问 {url}" };
             }
         }
 

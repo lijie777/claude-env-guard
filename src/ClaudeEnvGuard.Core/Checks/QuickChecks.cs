@@ -711,6 +711,12 @@ namespace ClaudeEnvGuard.Core.Checks
 
             if (warnings.Count > 0)
             {
+                var settingsUrl = isDomDoh
+                    ? "chrome://settings/security"
+                    : (summary.ClaudeGeolocationAllowed || summary.GlobalGeolocationAllowed)
+                        ? "chrome://settings/content/location"
+                        : "chrome://settings/languages";
+
                 return Task.FromResult(new CheckItemResult
                 {
                     Id = Id,
@@ -718,7 +724,10 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Warn,
                     Summary = string.Join(" · ", warnings),
-                    Detail = detail
+                    Detail = detail,
+                    FixAction = FixActionType.OpenChromeSettings,
+                    FixLabel = "打开 Chrome 设置",
+                    FixPayload = settingsUrl
                 });
             }
 

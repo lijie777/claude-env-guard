@@ -28,7 +28,8 @@ namespace ClaudeEnvGuard.Core.Models
         RestoreBeijingTimezone,
         DisableIpv6,
         DisableSystemProxy,
-        OpenClashVergeGuide
+        OpenClashVergeGuide,
+        OpenChromeSettings
     }
 
     public sealed class CheckItemResult

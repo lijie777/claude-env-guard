@@ -63,7 +63,7 @@ namespace ClaudeEnvGuard.ViewModels
         public string FixLabel
         {
             get => _fixLabel;
-            private set { _fixLabel = value; OnPropertyChanged(); }
+            private set { _fixLabel = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanFix)); }
         }
 
         public string? FixPayload
@@ -127,9 +127,10 @@ namespace ClaudeEnvGuard.ViewModels
             Status = r.Status;
             Summary = r.Summary;
             Detail = r.Detail;
-            FixAction = r.FixAction;
-            FixLabel = r.FixLabel;
             FixPayload = r.FixPayload;
+            FixLabel = r.FixLabel;
+            FixAction = r.FixAction;
+            OnPropertyChanged(nameof(CanFix));
         }
 
         public CheckItemResult ToResult() => new()

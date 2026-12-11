@@ -11,6 +11,7 @@ using ClaudeEnvGuard.Core.Fixes;
 using ClaudeEnvGuard.Core.Models;
 using ClaudeEnvGuard.Core.Parsers;
 using ClaudeEnvGuard.Core.Services;
+using ClaudeEnvGuard.ViewModels;
 
 namespace ClaudeEnvGuard.Tests
 {
@@ -241,6 +242,36 @@ rules:
             Assert(ipLeakNoV6.Ipv6NotReachable && ipLeakNoV6.ExposedIpv6 == null, "ParseIpLeakPageText detects IPv6 not reachable");
             var ipLeakWithV6 = EnvParsers.ParseIpLeakPageText("Your IP addresses\n203.0.113.10\n2001:db8::1\nYour IP addresses - WebRTC detection\n");
             Assert(ipLeakWithV6.ExposedIpv6 == "2001:db8::1", "ParseIpLeakPageText captures exposed browser IPv6");
+
+            // 16. CheckItemViewModel CanFix PropertyChanged regression test
+            var vm = new CheckItemViewModel(new CheckItemResult { Id = "win_smart_dns", Title = "Test", Status = CheckStatus.Running, Summary = "检测中..." });
+            bool? lastObservedCanFix = null;
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(CheckItemViewModel.CanFix))
+                    lastObservedCanFix = vm.CanFix;
+            };
+            vm.Apply(new CheckItemResult
+            {
+                Id = "win_smart_dns",
+                Title = "Test",
+                Status = CheckStatus.Warn,
+                Summary = "未禁用",
+                FixAction = FixActionType.DisableSmartDns,
+                FixLabel = "一键禁用并刷新"
+            });
+            Assert(vm.CanFix && lastObservedCanFix == true, "CheckItemViewModel notifies CanFix=true after Apply sets FixAction & FixLabel");
+
+            vm.Apply(new CheckItemResult
+            {
+                Id = "win_smart_dns",
+                Title = "Test",
+                Status = CheckStatus.Ok,
+                Summary = "已禁用",
+                FixAction = FixActionType.None,
+                FixLabel = ""
+            });
+            Assert(!vm.CanFix && lastObservedCanFix == false, "CheckItemViewModel notifies CanFix=false after Apply clears fix");
 
             Console.WriteLine($"\nSummary: {_passed} passed, {_failed} failed.");
             return _failed == 0 ? 0 : 1;
