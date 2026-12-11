@@ -16,6 +16,10 @@
 
 > Run a ~10-second pre-flight check before starting any Claude session. Verify egress region, DNS leaks, IPv6 leaks, UDP/STUN relay consistency, WebRTC leaks, IP fraud score, timezone alignment, Chrome settings, and Claude Code CLI cleanliness — then launch Claude with one click once all red-line checks pass.
 
+<p align="center">
+  <img src="docs/assets/screenshot-main.png" alt="ClaudeEnvGuard Main Dashboard Screenshot" width="840" />
+</p>
+
 ---
 
 ## Table of Contents

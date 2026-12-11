@@ -16,6 +16,10 @@
 
 > 每次开始 Claude 网页版或 Claude Code CLI 任务前，双击运行约 10 秒，一眼确认出口地区、DNS 泄露、IPv6 泄露、UDP/STUN 转发、WebRTC 泄露、IP 欺诈分、时区一致性、Chrome 与 CLI 配置全部达标后，直接一键启动 Claude。
 
+<p align="center">
+  <img src="docs/assets/screenshot-main.png" alt="ClaudeEnvGuard 主界面截图" width="840" />
+</p>
+
 ---
 
 ## 目录
