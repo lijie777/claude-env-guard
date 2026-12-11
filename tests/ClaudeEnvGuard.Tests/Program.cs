@@ -82,11 +82,19 @@ namespace ClaudeEnvGuard.Tests
             Assert(EnvParsers.ParseClashStrictRoute("tun:\n  strict-route: false\n") == false, "ParseClashStrictRoute reads false");
             Assert(EnvParsers.ParseClashStrictRoute("dns:\n  enable: true\n") == null, "ParseClashStrictRoute returns null when tun missing");
 
-            // 6. Chrome Local State & Preferences
+            // 6. Chrome Local State & Preferences (DoH, primary language, geolocation)
             var chrome = EnvParsers.ParseChromeConfigs("{\"dns_over_https\":{\"templates\":\"https://chrome.cloudflare-dns.com/dns-query\"}}", "{\"intl\":{\"accept_languages\":\"en-US,zh-CN\"}}");
-            Assert(chrome.Found && !EnvParsers.IsDomesticDohTemplate(chrome.DohTemplates) && chrome.AcceptLanguages == "en-US,zh-CN", "ParseChromeConfigs reads Cloudflare DoH and languages");
+            Assert(chrome.Found && !EnvParsers.IsDomesticDohTemplate(chrome.DohTemplates) && chrome.AcceptLanguages == "en-US,zh-CN" && chrome.PrimaryLanguage == "en-US", "ParseChromeConfigs reads Cloudflare DoH and primary language");
+            Assert(EnvParsers.IsEnglishPrimaryLanguage("en-US,zh-CN") && EnvParsers.IsEnglishPrimaryLanguage("en") && !EnvParsers.IsEnglishPrimaryLanguage("zh-CN,en-US") && !EnvParsers.IsEnglishPrimaryLanguage(""), "IsEnglishPrimaryLanguage checks first language slot");
             Assert(EnvParsers.IsDomesticDohTemplate("https://dns.alidns.com/dns-query"), "IsDomesticDohTemplate flags AliDNS");
             Assert(EnvParsers.IsDomesticDohTemplate("https://doh.pub/dns-query"), "IsDomesticDohTemplate flags doh.pub");
+
+            var chromeGeoAllow = EnvParsers.ParseChromeConfigs(null, "{\"profile\":{\"content_settings\":{\"exceptions\":{\"geolocation\":{\"https://claude.ai:443,*\":{\"setting\":1}}}}}}");
+            Assert(chromeGeoAllow.ClaudeGeolocationAllowed && !chromeGeoAllow.GlobalGeolocationAllowed, "ParseChromeConfigs detects claude.ai geolocation allow");
+            var chromeGeoBlock = EnvParsers.ParseChromeConfigs(null, "{\"profile\":{\"content_settings\":{\"exceptions\":{\"geolocation\":{\"https://claude.ai:443,*\":{\"setting\":2}}}}}}");
+            Assert(!chromeGeoBlock.ClaudeGeolocationAllowed, "ParseChromeConfigs ignores claude.ai geolocation block");
+            var chromeGlobalGeo = EnvParsers.ParseChromeConfigs(null, "{\"profile\":{\"default_content_setting_values\":{\"geolocation\":1}}}");
+            Assert(chromeGlobalGeo.GlobalGeolocationAllowed, "ParseChromeConfigs detects global geolocation allow");
 
             // 7. Private IPv4 check
             Assert(EnvParsers.IsPrivateIpv4("192.168.1.50") && EnvParsers.IsPrivateIpv4("10.0.0.5") && EnvParsers.IsPrivateIpv4("172.16.5.9"), "IsPrivateIpv4 detects RFC1918 ranges");

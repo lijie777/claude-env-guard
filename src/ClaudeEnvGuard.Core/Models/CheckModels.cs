@@ -104,7 +104,10 @@ namespace ClaudeEnvGuard.Core.Models
         public string? DohMode { get; init; }
         public string? DohTemplates { get; init; }
         public string? AcceptLanguages { get; init; }
+        public string? PrimaryLanguage { get; init; }
         public string? ProxyMode { get; init; }
+        public bool ClaudeGeolocationAllowed { get; init; }
+        public bool GlobalGeolocationAllowed { get; init; }
     }
 
     public sealed class IpLeakWebRtcReport

@@ -615,7 +615,7 @@ namespace ClaudeEnvGuard.Core.Checks
     public sealed class ChromeConfigCheck : IEnvCheck
     {
         public string Id => "chrome_config";
-        public string Title => "Chrome 安全 DNS 与代理配置";
+        public string Title => "Chrome 安全 DNS、语言、定位与代理配置";
         public CheckCategory Category => CheckCategory.IpAndEnv;
 
         public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
@@ -643,19 +643,36 @@ namespace ClaudeEnvGuard.Core.Checks
 
             var isDomDoh = EnvParsers.IsDomesticDohTemplate(summary.DohTemplates);
             var hasProxy = !string.IsNullOrWhiteSpace(summary.ProxyMode) && !string.Equals(summary.ProxyMode, "system", StringComparison.OrdinalIgnoreCase);
+            var isEnPrimary = EnvParsers.IsEnglishPrimaryLanguage(summary.AcceptLanguages);
 
-            var detail = $"DoH 模式：{summary.DohMode ?? "automatic (默认)"}\nDoH 模板：{summary.DohTemplates ?? "(未自定义)"}\nAccept-Language：{summary.AcceptLanguages ?? "(默认)"}\n浏览器代理模式：{summary.ProxyMode ?? "(无覆盖，跟随系统/TUN)"}";
+            var warnings = new List<string>();
+            if (isDomDoh) warnings.Add("检测到国内 DoH 模板（可能泄露 DNS）");
+            if (hasProxy) warnings.Add($"检测到浏览器代理覆盖 ({summary.ProxyMode})");
+            if (summary.ClaudeGeolocationAllowed) warnings.Add("已对 claude.ai / anthropic.com 开启地理位置定位授权（建议关闭）");
+            if (summary.GlobalGeolocationAllowed) warnings.Add("Chrome 全局默认允许网站获取地理位置（建议改为询问/禁止）");
+            if (!isEnPrimary) warnings.Add($"首选语言为 {summary.PrimaryLanguage ?? "未设置"}（建议将 en-US 移至第一位）");
 
-            if (isDomDoh || hasProxy)
+            var geoStatus = summary.ClaudeGeolocationAllowed
+                ? "已误授权 claude.ai/anthropic.com（请到 chrome://settings/content/location 移除）"
+                : summary.GlobalGeolocationAllowed
+                    ? "全局默认允许定位（请到 chrome://settings/content/location 关闭）"
+                    : "未对 claude.ai 授权定位（安全）";
+
+            var detail = $"DoH 模式：{summary.DohMode ?? "automatic (默认)"}\n"
+                       + $"DoH 模板：{summary.DohTemplates ?? "(未自定义)"}\n"
+                       + $"Accept-Language：{summary.AcceptLanguages ?? "(默认)"}（首选：{summary.PrimaryLanguage ?? "无"}）\n"
+                       + $"地理位置权限：{geoStatus}\n"
+                       + $"浏览器代理模式：{summary.ProxyMode ?? "(无覆盖，跟随系统/TUN)"}";
+
+            if (warnings.Count > 0)
             {
-                var warnText = isDomDoh ? "检测到国内 DoH 模板，可能导致 DNS 泄露" : $"检测到浏览器代理覆盖 ({summary.ProxyMode})";
                 return Task.FromResult(new CheckItemResult
                 {
                     Id = Id,
                     Title = Title,
                     Category = Category,
                     Status = CheckStatus.Warn,
-                    Summary = warnText,
+                    Summary = string.Join(" · ", warnings),
                     Detail = detail
                 });
             }
@@ -666,7 +683,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 Title = Title,
                 Category = Category,
                 Status = CheckStatus.Ok,
-                Summary = $"无国内 DoH、无代理冲突 · 语言={summary.AcceptLanguages ?? "默认"}",
+                Summary = $"无国内 DoH/代理冲突 · 首选语言 {summary.PrimaryLanguage} · 未对 claude.ai 授权定位",
                 Detail = detail
             });
         }

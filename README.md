@@ -62,7 +62,7 @@
 | **IP 与环境** | **Scamalytics IP 欺诈分** | 请求 `https://scamalytics.com/ip/{ip}` 提取 `Fraud Score` | `<= 25` → `通过`；`26~60` → `提示`；`> 60` → `高风险`；限流/超时 → `信息` |
 | **IP 与环境** | **系统时区与节点一致性** | 对比本机当前 UTC 偏移（含夏令时）与节点 `offset` | 差值 `0` 小时 → `通过`；非 `0` → `提示`（显示相差小时数，支持一键同步） |
 | **IP 与环境** | **多端出口一致性** | 检查 `HKCU\...\Internet Settings\ProxyEnable` 与 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` | 均关闭/未设置 → `通过`；存在系统代理开关或代理环境变量 → `提示` |
-| **IP 与环境** | **Chrome 安全 DNS 与代理配置** | 只读解析 Chrome `Local State`（`dns_over_https`）与 `Default\Preferences`（`intl`/`proxy`） | 无国内 DoH 模板且无浏览器级代理覆盖 → `通过`；指向国内 DoH 或存在代理覆盖 → `提示` |
+| **IP 与环境** | **Chrome 安全 DNS、语言、定位与代理配置** | 只读解析 Chrome `Local State`（`dns_over_https`）与 `Default\Preferences`（`intl.accept_languages`、`profile.content_settings.exceptions.geolocation`、`proxy`） | 无国内 DoH、无代理覆盖、首选语言为英文（如 `en-US`）且未对 `claude.ai`/`anthropic.com` 开启定位授权 → `通过`；任一项异常 → `提示` |
 | **本地兼容** | **公司内网域名兼容检查** | 对 `appsettings.json` 中的 `InternalHost` 做 4 秒超时 DNS 解析 | 解析到 RFC1918 私网 IP（`10.*`/`172.16-31.*`/`192.168.*`）→ `通过`；未配置则跳过 |
 
 ### 2. 深度浏览器检测（按需点击触发）

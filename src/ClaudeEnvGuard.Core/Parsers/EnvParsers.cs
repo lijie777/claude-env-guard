@@ -232,6 +232,7 @@ namespace ClaudeEnvGuard.Core.Parsers
                 return new ChromeConfigSummary { Found = false };
 
             string? dohMode = null, dohTemplates = null, languages = null, proxyMode = null;
+            bool claudeGeoAllowed = false, globalGeoAllowed = false;
 
             if (!string.IsNullOrWhiteSpace(localStateJson))
             {
@@ -252,19 +253,59 @@ namespace ClaudeEnvGuard.Core.Parsers
                 try
                 {
                     using var doc = JsonDocument.Parse(prefsJson);
-                    if (doc.RootElement.TryGetProperty("intl", out var intl) && intl.ValueKind == JsonValueKind.Object)
+                    var root = doc.RootElement;
+                    if (root.TryGetProperty("intl", out var intl) && intl.ValueKind == JsonValueKind.Object)
                     {
                         if (intl.TryGetProperty("accept_languages", out var lang) && lang.ValueKind == JsonValueKind.String)
                             languages = lang.GetString();
                     }
-                    if (doc.RootElement.TryGetProperty("proxy", out var proxy) && proxy.ValueKind == JsonValueKind.Object)
+                    if (root.TryGetProperty("proxy", out var proxy) && proxy.ValueKind == JsonValueKind.Object)
                     {
                         if (proxy.TryGetProperty("mode", out var pm) && pm.ValueKind == JsonValueKind.String)
                             proxyMode = pm.GetString();
                     }
+                    if (root.TryGetProperty("profile", out var profile) && profile.ValueKind == JsonValueKind.Object)
+                    {
+                        if (profile.TryGetProperty("default_content_setting_values", out var defaults)
+                            && defaults.ValueKind == JsonValueKind.Object
+                            && defaults.TryGetProperty("geolocation", out var defaultGeo)
+                            && defaultGeo.ValueKind == JsonValueKind.Number
+                            && defaultGeo.TryGetInt32(out var defVal)
+                            && defVal == 1)
+                        {
+                            globalGeoAllowed = true;
+                        }
+
+                        if (profile.TryGetProperty("content_settings", out var cs)
+                            && cs.ValueKind == JsonValueKind.Object
+                            && cs.TryGetProperty("exceptions", out var ex)
+                            && ex.ValueKind == JsonValueKind.Object
+                            && ex.TryGetProperty("geolocation", out var geo)
+                            && geo.ValueKind == JsonValueKind.Object)
+                        {
+                            foreach (var prop in geo.EnumerateObject())
+                            {
+                                if (prop.Name.Contains("claude.ai", StringComparison.OrdinalIgnoreCase)
+                                    || prop.Name.Contains("claude.com", StringComparison.OrdinalIgnoreCase)
+                                    || prop.Name.Contains("anthropic.com", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    if (prop.Value.ValueKind == JsonValueKind.Object
+                                        && prop.Value.TryGetProperty("setting", out var settingEl)
+                                        && settingEl.ValueKind == JsonValueKind.Number
+                                        && settingEl.TryGetInt32(out var sVal)
+                                        && sVal == 1)
+                                    {
+                                        claudeGeoAllowed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 catch { }
             }
+
+            var primaryLang = ExtractPrimaryLanguage(languages);
 
             return new ChromeConfigSummary
             {
@@ -272,8 +313,28 @@ namespace ClaudeEnvGuard.Core.Parsers
                 DohMode = dohMode,
                 DohTemplates = dohTemplates,
                 AcceptLanguages = languages,
-                ProxyMode = proxyMode
+                PrimaryLanguage = primaryLang,
+                ProxyMode = proxyMode,
+                ClaudeGeolocationAllowed = claudeGeoAllowed,
+                GlobalGeolocationAllowed = globalGeoAllowed
             };
+        }
+
+        public static string? ExtractPrimaryLanguage(string? acceptLanguages)
+        {
+            if (string.IsNullOrWhiteSpace(acceptLanguages)) return null;
+            var first = acceptLanguages.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                                       .Select(s => s.Trim())
+                                       .FirstOrDefault(s => s.Length > 0);
+            return first;
+        }
+
+        public static bool IsEnglishPrimaryLanguage(string? acceptLanguages)
+        {
+            var primary = ExtractPrimaryLanguage(acceptLanguages);
+            if (string.IsNullOrWhiteSpace(primary)) return false;
+            return primary.Equals("en", StringComparison.OrdinalIgnoreCase)
+                || primary.StartsWith("en-", StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool IsDomesticDohTemplate(string? templates)

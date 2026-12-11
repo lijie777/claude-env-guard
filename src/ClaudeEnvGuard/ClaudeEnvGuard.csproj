@@ -7,6 +7,7 @@
     <LangVersion>9.0</LangVersion>
     <AssemblyName>ClaudeEnvGuard</AssemblyName>
     <RootNamespace>ClaudeEnvGuard</RootNamespace>
+    <Version>1.0.1</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\ClaudeEnvGuard.Core\ClaudeEnvGuard.Core.csproj" />
