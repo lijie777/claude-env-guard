@@ -1,0 +1,261 @@
+# ClaudeEnvGuard
+
+<p align="left">
+  <a href="README.md">简体中文</a> | <strong>English</strong>
+</p>
+
+<p align="left">
+  <a href="https://github.com/lijie777/claude-env-guard/releases/latest"><img src="https://img.shields.io/github/v/release/lijie777/claude-env-guard?style=flat-square&color=10b981" alt="Latest Release"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0ea5e9?style=flat-square" alt="Platform">
+  <img src="https://img.shields.io/badge/Stack-C%23%20%2F%20WPF%20(.NET%205)-6366f1?style=flat-square" alt="Stack">
+  <img src="https://img.shields.io/badge/Dependencies-Zero%20NuGet-f59e0b?style=flat-square" alt="Zero Dependencies">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/lijie777/claude-env-guard?style=flat-square" alt="License"></a>
+</p>
+
+**A native Windows pre-flight environment checker & safe one-click fixer for Claude Web and Claude Code CLI (C# / WPF · Zero third-party dependencies · ~380 KB lightweight or self-contained single-file `.exe`)**
+
+> Run a ~10-second pre-flight check before starting any Claude session. Verify egress region, DNS leaks, IPv6 leaks, UDP/STUN relay consistency, WebRTC leaks, IP fraud score, timezone alignment, Chrome settings, and Claude Code CLI cleanliness — then launch Claude with one click once all red-line checks pass.
+
+---
+
+## Table of Contents
+
+- [Why ClaudeEnvGuard?](#why-claudeenvguard)
+- [Key Features](#key-features)
+- [Check Matrix & Evaluation Criteria](#check-matrix--evaluation-criteria)
+- [Whitelisted One-Click Fixes & Safety Boundaries](#whitelisted-one-click-fixes--safety-boundaries)
+- [Quick Start](#quick-start)
+- [Optional Configuration (`appsettings.json`)](#optional-configuration-appsettingsjson)
+- [Why DNS Still Leaks Even With TUN Mode Enabled](#why-dns-still-leaks-even-with-tun-mode-enabled)
+- [Recommended Clash Verge / Mihomo Override Script](#recommended-clash-verge--mihomo-override-script)
+- [Architecture & Project Layout](#architecture--project-layout)
+- [Running Tests](#running-tests)
+- [FAQ](#faq)
+- [Disclaimer](#disclaimer)
+
+---
+
+## Why ClaudeEnvGuard?
+
+When using **Claude Web** and **Claude Code CLI** together on Windows behind a TUN proxy (such as Clash Verge Rev / Mihomo), several subtle networking pitfalls are easy to miss:
+
+1. **Silent DNS leaks even in TUN mode**: Windows enables *Smart Multi-Homed Name Resolution* by default, while Chromium's built-in async DNS resolver bypasses Windows Group Policy. Without both `DisableSmartNameResolution=1` and Clash `strict-route: true`, DNS probes still leak to physical ISP resolvers.
+2. **Split egress between Browser and CLI**: Leftover Windows system proxy flags (`ProxyEnable=1`) or `HTTP_PROXY` / `ANTHROPIC_BASE_URL` environment variables can silently route browser and terminal traffic through different paths.
+3. **Cross-region DNS drift**: Subscriptions binding `dns.nameserver` to an auto-select (`url-test`) group can switch DNS resolution to a different country in the background while your main traffic stays fixed.
+4. **Tedious manual checks after switching nodes**: Manually visiting `ipleak.net`, `scamalytics.com`, `ip-api.com`, `claude.ai/cdn-cgi/trace`, and checking timezones every time you change a node is repetitive and error-prone.
+
+**ClaudeEnvGuard** consolidates all of these checks and reversible fixes into a fast, native Windows GUI tool.
+
+---
+
+## Key Features
+
+- **Zero-Dependency Native Single File**: Built on `.NET 5.0-windows` WPF with **zero third-party NuGet packages** and a custom 7-size multi-resolution icon. Available as a tiny **~380 KB** framework-dependent `.exe` or a **~144 MB** self-contained `.exe` requiring no .NET runtime installation.
+- **Two-Tier Inspection**:
+  - **Automatic Quick Scan (13 concurrent checks, ~5–12s)**: Runs on startup with progressive per-card updates and built-in cold-start retry handling.
+  - **On-Demand Deep WebRTC Check (~10–12s)**: Launches your local Chrome or Edge in `--headless=new` mode using native `ClientWebSocket` CDP (no Playwright or Electron bundle), inspects live WebRTC & DNS probes on `https://ipleak.net`, and cleanly shuts down the process tree via `Browser.close` with zero temp directory leftovers.
+- **Safe, Reversible One-Click Fixes**: Starts with standard user privileges (no annoying UAC prompt on launch). Elevates on demand (`runas`) only when you click an admin fix, with strict system whitelists for timezone IDs and network adapter names.
+- **Red-Line Gated Quick Launch**: Modern dark dashboard grouped into *Red-Line Leak Prevention*, *IP Reputation & Environment Consistency*, and *Local Compatibility*. Once quick checks finish with **0 high-risk failures**, the top bar unlocks emerald-green **Open claude.ai** and **Launch Claude Code CLI** buttons (automatically locked whenever a red-line failure is detected).
+
+---
+
+## Check Matrix & Evaluation Criteria
+
+### 1. Automatic Quick Scan (13 Checks)
+
+| Category | Check | Method | Pass / Warn / Fail Criteria |
+| :--- | :--- | :--- | :--- |
+| **Red-Line** | **Claude Region & Cloudflare Trace** | `GET https://claude.ai/cdn-cgi/trace` (with cold-start retry & independent `api.ipify.org` fallback) | Unsupported `loc` (`CN/HK/MO/RU/BY/KP/IR/SY/CU`) or unreachable → `FAIL`; supported region → `OK` |
+| **Red-Line** | **DNS Leak & Region Consistency** | 5 concurrent random subdomain probes against `bash.ws` (with empty-result re-poll) | Any `CN` resolver → `FAIL`; 0 `CN` but resolver country differs from egress country → `WARN`; all match → `OK` |
+| **Red-Line** | **IPv6 Leak Detection** | Probes `https://api6.ipify.org?format=json` (5s timeout) | Unreachable → `OK` (no IPv6 leak); reachable → `WARN` (with one-click physical NIC IPv6 disable) |
+| **Red-Line** | **TUN Adapter & Clash Strict Route** | Inspects active TUN adapters (`Meta/Mihomo/Clash/Wintun`) and `tun.strict-route` in `clash-verge.yaml` | Active TUN + `strict-route: true` → `OK`; missing TUN or `strict-route: false` → `WARN` |
+| **Red-Line** | **Windows Smart Multi-Homed DNS** | Reads `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | Value `1` → `OK`; unset or `0` → `WARN` |
+| **IP & Env** | **IP Geolocation, ASN Type & Proxy Flag** | Queries `ip-api.com` (with retry) for country/city, ASN, `hosting`, `mobile`, `proxy` | `proxy=true` → `FAIL`; `hosting=true` → `INFO`; residential/mobile → `OK` |
+| **IP & Env** | **Scamalytics Fraud Score** | Extracts `Fraud Score` from `https://scamalytics.com/ip/{ip}` | `<= 25` → `OK`; `26–60` → `WARN`; `> 60` → `FAIL`; rate-limited → `INFO` |
+| **IP & Env** | **System vs. Node Timezone Alignment** | Compares local UTC offset (DST-aware) against egress node `offset` | `0h` delta → `OK`; mismatch → `WARN` (with one-click sync) |
+| **IP & Env** | **Multi-Client Egress Consistency** | Checks `HKCU\...\Internet Settings\ProxyEnable` and `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` | All disabled/unset → `OK`; active system proxy or proxy env vars → `WARN` |
+| **IP & Env** | **Chrome DoH, Language, Location & Proxy** | Read-only parse of Chrome `Local State` & `Default\Preferences` | No domestic DoH, no conflicting proxy, English primary language (`en-*`), and no `claude.ai`/`anthropic.com` geolocation allow → `OK`; otherwise → `WARN` |
+| **IP & Env** | **Claude Code CLI Config Cleanliness** | Read-only check of `ANTHROPIC_BASE_URL` & proxy entries in env and `~/.claude/settings.json` (never reads API keys or tokens) | Official or unset base URL & no conflicting proxies → `OK`; non-official relay URL or proxy override → `WARN` |
+| **IP & Env** | **UDP Relay Health (QUIC / STUN)** | Sends raw 20-byte RFC 5389 STUN Binding Request to `stun.cloudflare.com:3478` (fallback: Google STUN) | UDP responsive & reflected IP matches TCP egress → `OK`; UDP timeout → `WARN`; reflected IP differs from TCP egress → `FAIL` (UDP leak) |
+| **Compat** | **Internal Corporate Host Check** | 4s-timeout DNS lookup for optional `InternalHost` in `appsettings.json` | Resolves to RFC1918 private IP → `OK`; empty setting → skipped (`INFO`) |
+
+### 2. On-Demand Deep Browser Check
+
+| Category | Check | Method | Pass / Fail Criteria |
+| :--- | :--- | :--- | :--- |
+| **Red-Line** | **Browser WebRTC & `ipleak.net` DNS** | Local Chrome/Edge `--headless=new` with isolated temp profile + native CDP WebSocket polling `https://ipleak.net` | WebRTC exposes only mDNS (`*.local`) + egress IP and 0 `China` DNS → `OK`; unexpected public IP or `China` DNS → `FAIL` |
+
+---
+
+## Whitelisted One-Click Fixes & Safety Boundaries
+
+ClaudeEnvGuard **never** modifies your proxy subscription URLs, node credentials, or active Clash Verge YAML files, and never forcefully kills your proxy client.
+
+| Fix Action | Exact Operation | Elevation | Rollback & Validation |
+| :--- | :--- | :---: | :--- |
+| **Disable Smart DNS & Refresh** | Sets `DisableSmartNameResolution = 1`, runs `gpupdate /target:computer /force`, and flushes DNS cache | Single UAC | Delete the registry value to restore Windows default |
+| **Sync Node Timezone** | Maps IANA timezone to Windows ID, runs `Set-TimeZone`, clears .NET timezone cache | Single UAC | Whitelisted against `TimeZoneInfo.GetSystemTimeZones()`; footer provides one-click restore to Beijing time |
+| **Disable Physical NIC IPv6** | Prompts confirmation, then disables `ms_tcpip6` on active physical adapters only | Single UAC | Adapter names validated against `NetworkInterface`; re-enable in adapter properties anytime |
+| **Disable System Proxy** | Sets `HKCU\...\Internet Settings\ProxyEnable = 0` | Standard | Preserves `ProxyServer` value for easy re-enabling |
+| **Clash Strict-Route Guide** | Brings Clash Verge to front and shows exact UI navigation path | Standard | Avoids GUI/config overwrite conflicts |
+
+---
+
+## Quick Start
+
+### Option 1: Download Prebuilt Binary (Recommended)
+
+Grab the latest release from [GitHub Latest Release](https://github.com/lijie777/claude-env-guard/releases/latest):
+
+| Binary | Size | Best For |
+| :--- | :---: | :--- |
+| **`ClaudeEnvGuard-win-x64-standalone.exe`** | ~144 MB | **Zero prerequisites** — includes the .NET runtime; double-click on any Windows 10/11 x64 machine |
+| **`ClaudeEnvGuard.exe`** | ~380 KB | **Ultra-lightweight** — requires [.NET 5.0 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/5.0) |
+
+> *Note: The optional Deep WebRTC check uses your locally installed Google Chrome or Microsoft Edge (built into Windows 10/11).*
+
+### Option 2: Build & Run from Source
+
+```powershell
+git clone https://github.com/lijie777/claude-env-guard.git
+cd claude-env-guard
+
+# Run unit tests (47 offline assertions)
+dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
+
+# Launch WPF GUI
+dotnet run --project src/ClaudeEnvGuard/ClaudeEnvGuard.csproj
+```
+
+### Option 3: Publish Single-File `.exe`
+
+```powershell
+# Lightweight framework-dependent single file (~380 KB)
+dotnet publish src/ClaudeEnvGuard/ClaudeEnvGuard.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish
+
+# Fully self-contained single file (~144 MB, no .NET runtime required on target PC)
+dotnet publish src/ClaudeEnvGuard/ClaudeEnvGuard.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/standalone
+```
+
+---
+
+## Optional Configuration (`appsettings.json`)
+
+Works out of the box with no configuration file. To check internal corporate DNS compatibility or customize the Claude Code CLI launch directory, copy [appsettings.example.json](appsettings.example.json) next to `ClaudeEnvGuard.exe` as `appsettings.json`:
+
+```json
+{
+  "InternalHost": "gitlab.internal.example.com",
+  "ClaudeWorkDir": "D:\\work",
+  "ClashConfigPath": "%APPDATA%\\io.github.clash-verge-rev.clash-verge-rev\\clash-verge.yaml"
+}
+```
+
+- `InternalHost`: Leave empty `""` to skip; set to an intranet hostname to verify your anti-leak config does not break corporate intranet resolution.
+- `ClaudeWorkDir`: Default working directory when clicking **Launch Claude Code CLI** (defaults to `%USERPROFILE%`).
+- `ClashConfigPath`: Supports environment variable expansion; defaults to Clash Verge Rev's `clash-verge.yaml`.
+
+---
+
+## Why DNS Still Leaks Even With TUN Mode Enabled
+
+```mermaid
+flowchart TD
+    A["Outbound Domain Lookup"] --> B["Windows Dnscache Service"]
+    A --> C["Chrome Built-in Async DNS"]
+    B -->|"Smart Multi-Homed DNS enabled or not gpupdate'd"| D["Parallel/Fallback Query via Physical NIC ISP DNS"]
+    C -->|"Ignores Windows GPO + strict-route: false"| D
+    D --> E["Authoritative DNS Sees Domestic ISP Resolver (Leak)"]
+    B -->|"DisableSmartNameResolution=1 + gpupdate /force"| F["Strictly Routed Through TUN Adapter"]
+    C -->|"Clash Verge strict-route: true"| F
+    F --> G["Mihomo Fake-IP + Main-Group DoH (Zero Leak)"]
+```
+
+---
+
+## Recommended Clash Verge / Mihomo Override Script
+
+If your subscription binds `dns.nameserver` to an `url-test` auto-select group (causing DNS region drift when the auto group switches countries), use this profile override script in Clash Verge:
+
+```javascript
+function main(config, profileName) {
+  const cnDns = ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query"];
+
+  const dns = config.dns || {};
+  dns.ipv6 = false;
+  dns["respect-rules"] = true;
+  dns.nameserver = ["https://1.1.1.1/dns-query"]; // Follows main MATCH group via respect-rules
+  dns["proxy-server-nameserver"] = cnDns;
+  dns["direct-nameserver"] = cnDns;
+  dns["direct-nameserver-follow-policy"] = true;
+  dns["nameserver-policy"] = Object.assign({}, dns["nameserver-policy"], {
+    "geosite:cn,private": cnDns,
+  });
+
+  config.dns = dns;
+  return config;
+}
+```
+
+---
+
+## Architecture & Project Layout
+
+```text
+claude-env-guard/
+├── README.md                                             # Simplified Chinese documentation
+├── README.en.md                                          # English documentation
+├── LICENSE
+├── .gitignore
+├── appsettings.example.json
+├── docs/superpowers/
+│   ├── specs/2026-12-10-claude-env-guard-design.md       # Design specification
+│   └── plans/2026-12-10-claude-env-guard.md              # Implementation plan
+├── src/
+│   ├── ClaudeEnvGuard.Core/                              # Core library (UI-free, unit-testable)
+│   │   ├── Models/                                       # CheckModels, AppSettings
+│   │   ├── Parsers/                                      # Pure parsers & RFC 5389 STUN decoder
+│   │   ├── Checks/                                       # 13 quick checks + CDP DeepWebRtcCheck
+│   │   ├── Fixes/                                        # Whitelisted fixes & Claude launchers
+│   │   └── Services/                                     # Concurrent orchestrator & text reporter
+│   └── ClaudeEnvGuard/                                   # WPF desktop app (MVVM)
+│       ├── Assets/app.ico                                # 7-size multi-resolution icon
+│       ├── Styles/Theme.xaml                             # Slate Dark UI theme
+│       ├── ViewModels/                                   # Commands, item & main ViewModels
+│       └── Views/                                        # MainWindow.xaml / .cs
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (47 unit + live E2E)
+```
+
+---
+
+## Running Tests
+
+```powershell
+# Offline unit tests (47 assertions)
+dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
+
+# Live end-to-end verification (hits live network endpoints + local headless Chrome)
+dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj -- --live
+```
+
+---
+
+## FAQ
+
+**Q1: Does it automatically run in the background whenever I switch proxy nodes?**
+No. It intentionally avoids background daemons and constant polling. Double-click it after switching nodes or before starting a Claude session (~10s for a full scan).
+
+**Q2: Why does Scamalytics occasionally show "unable to parse score"?**
+Scamalytics may rate-limit frequent public queries. It is treated as informational (`INFO`) and never blocks core leak checks.
+
+**Q3: Why not just force Cloudflare DoH (`secure` mode) inside Chrome?**
+Forcing Cloudflare DoH in Chrome prevents resolving internal corporate domains. Combining Clash Verge `strict-route: true` with `nameserver-policy` prevents leaks while keeping intranet access intact.
+
+**Q4: Why didn't an already-open Chrome tab reflect the new timezone after syncing?**
+Chromium caches the OS timezone per renderer process at startup. Open a new tab or restart Chrome to pick up the updated `Intl` timezone.
+
+---
+
+## Disclaimer
+
+This tool is strictly for local network diagnostics, DNS/IPv6/UDP/WebRTC privacy leak inspection, and system configuration troubleshooting. It does not provide proxy services, bypass anti-bot challenges, or automate account operations. Please comply with applicable local laws and service Terms of Service.

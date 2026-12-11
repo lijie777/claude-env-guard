@@ -1,8 +1,20 @@
 # ClaudeEnvGuard
 
-**Windows 原生 Claude 使用环境自检与一键修复工具（C# / WPF · 零外部依赖 · 单文件仅 ~240 KB）**
+<p align="left">
+  <strong>简体中文</strong> | <a href="README.en.md">English</a>
+</p>
 
-> 每次开始 Claude 网页版或 Claude Code CLI 任务前，双击运行 10 秒，一眼确认出口地区、DNS 泄露、IPv6 泄露、WebRTC 泄露、IP 欺诈分、时区一致性与代理配置全部达标，再安心开工。
+<p align="left">
+  <a href="https://github.com/lijie777/claude-env-guard/releases/latest"><img src="https://img.shields.io/github/v/release/lijie777/claude-env-guard?style=flat-square&color=10b981" alt="Latest Release"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0ea5e9?style=flat-square" alt="Platform">
+  <img src="https://img.shields.io/badge/Stack-C%23%20%2F%20WPF%20(.NET%205)-6366f1?style=flat-square" alt="Stack">
+  <img src="https://img.shields.io/badge/Dependencies-Zero%20NuGet-f59e0b?style=flat-square" alt="Zero Dependencies">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/lijie777/claude-env-guard?style=flat-square" alt="License"></a>
+</p>
+
+**Windows 原生 Claude 使用环境自检与一键修复工具（C# / WPF · 零外部依赖 · 轻量单文件仅 ~380 KB / 另提供免运行库自包含版）**
+
+> 每次开始 Claude 网页版或 Claude Code CLI 任务前，双击运行约 10 秒，一眼确认出口地区、DNS 泄露、IPv6 泄露、UDP/STUN 转发、WebRTC 泄露、IP 欺诈分、时区一致性、Chrome 与 CLI 配置全部达标后，直接一键启动 Claude。
 
 ---
 
@@ -38,7 +50,7 @@
 
 ## 核心特性
 
-- **极简原生单文件**：基于 `.NET 5.0-windows` WPF 构建，**零第三方 NuGet 依赖**，发布为单文件 `ClaudeEnvGuard.exe`（仅 ~240 KB），启动不到 0.3 秒。
+- **极简原生单文件**：基于 `.NET 5.0-windows` WPF 构建，**零第三方 NuGet 依赖**，内嵌 7 档分辨率专属护盾图标；提供仅 **~380 KB** 的极小轻量版与免安装运行库的完全自包含单文件版，启动极快。
 - **两档体检体验**：
   - **启动自动快速体检（并发执行，约 5～12 秒）**：13 项系统与网络指标并行探测，完成一项立刻刷新卡片。
   - **按需 WebRTC 深度检测（约 10～12 秒）**：直接驱动本机已安装的 Chrome / Edge 无头实例（原生 `ClientWebSocket` CDP 协议，无需 Playwright 或 Electron），实测 `https://ipleak.net` 的真实 WebRTC mDNS/公网 IP 与浏览器端 DNS 列表，结束后自动销毁无头进程树与临时目录。
@@ -91,12 +103,18 @@
 
 ## 快速开始
 
-### 环境要求
-- Windows 10 / 11 (x64)
-- [.NET 5.0 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/5.0)（或编译时改用 `--self-contained true` 打包免运行时版本）
-- 若使用「WebRTC 深度检测」功能，需本机已安装 Google Chrome 或 Microsoft Edge
+### 方式一：直接下载预编译版本（推荐）
 
-### 方式一：源码构建并运行
+前往 [GitHub Latest Release](https://github.com/lijie777/claude-env-guard/releases/latest) 按需下载，无需配置环境：
+
+| 下载文件 | 体积 | 适用场景 |
+| :--- | :---: | :--- |
+| **`ClaudeEnvGuard-win-x64-standalone.exe`** | ~144 MB | **免安装任何运行库**（内置 .NET 运行时），Windows 10/11 x64 双击即用 |
+| **`ClaudeEnvGuard.exe`** | ~380 KB | **极小轻量版**，需本机已安装 [.NET 5.0 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/5.0) |
+
+> 若使用「WebRTC 深度检测」功能，需本机已安装 Google Chrome 或 Microsoft Edge（Windows 10/11 默认自带 Edge）。
+
+### 方式二：源码构建并运行
 
 ```powershell
 git clone https://github.com/lijie777/claude-env-guard.git
@@ -109,14 +127,14 @@ dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 dotnet run --project src/ClaudeEnvGuard/ClaudeEnvGuard.csproj
 ```
 
-### 方式二：打包单文件 `ClaudeEnvGuard.exe`
+### 方式三：自行打包单文件 `ClaudeEnvGuard.exe`
 
 ```powershell
-# 框架依赖单文件（约 240 KB，需本机已有 .NET 5 Desktop Runtime）
+# 框架依赖单文件（约 380 KB，需本机已有 .NET 5 Desktop Runtime）
 dotnet publish src/ClaudeEnvGuard/ClaudeEnvGuard.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish
 
-# 如需完全自包含单文件（无需目标机器安装 .NET Runtime，体积会增大至 ~60MB）
-dotnet publish src/ClaudeEnvGuard/ClaudeEnvGuard.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish-standalone
+# 完全自包含单文件（约 144 MB，目标机免安装 .NET Runtime）
+dotnet publish src/ClaudeEnvGuard/ClaudeEnvGuard.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/standalone
 ```
 
 发布完成后直接双击 `publish\ClaudeEnvGuard.exe` 即可使用（可右键发送到桌面创建快捷方式）。
@@ -191,7 +209,8 @@ function main(config, profileName) {
 
 ```text
 claude-env-guard/
-├── README.md
+├── README.md                                             # 简体中文文档
+├── README.en.md                                          # English documentation
 ├── LICENSE
 ├── .gitignore
 ├── appsettings.example.json
@@ -205,26 +224,27 @@ claude-env-guard/
 │   │   │   ├── CheckModels.cs                            # 强类型结果与上下文模型
 │   │   │   └── AppSettings.cs                            # 可选 JSON 配置加载
 │   │   ├── Parsers/
-│   │   │   └── EnvParsers.cs                             # 纯函数解析与判定引擎
+│   │   │   └── EnvParsers.cs                             # 纯函数解析与判定引擎（含 RFC 5389 STUN 解码）
 │   │   ├── Checks/
 │   │   │   ├── IEnvCheck.cs                              # 统一检查器接口
-│   │   │   ├── QuickChecks.cs                            # 11 项快速体检检查器
+│   │   │   ├── QuickChecks.cs                            # 13 项快速体检检查器（含冷启动自动重试）
 │   │   │   └── DeepWebRtcCheck.cs                        # 原生 CDP 无头浏览器深度检测
 │   │   ├── Fixes/
-│   │   │   └── FixExecutor.cs                            # 白名单可逆一键修复与提权执行器
+│   │   │   └── FixExecutor.cs                            # 白名单可逆一键修复、提权与 Claude 启动器
 │   │   └── Services/
 │   │       └── EnvCheckOrchestrator.cs                   # 多阶段并发调度与报告导出
 │   └── ClaudeEnvGuard/                                   # WPF 桌面应用层 (MVVM)
+│       ├── Assets/app.ico                                # 7 档分辨率专属护盾图标
 │       ├── App.xaml / App.xaml.cs                        # 应用入口与全局异常兜底
 │       ├── Styles/Theme.xaml                             # Slate Dark 主题样式
 │       ├── ViewModels/
 │       │   ├── RelayCommand.cs                           # 同步/异步命令（带异常保护）
 │       │   ├── CheckItemViewModel.cs                     # 单项卡片视图模型
-│       │   └── MainViewModel.cs                          # 主界面编排与交互逻辑
+│       │   └── MainViewModel.cs                          # 主界面编排、门控与交互逻辑
 │       └── Views/
 │           └── MainWindow.xaml / MainWindow.xaml.cs      # 主窗口界面
 └── tests/
-    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（离线单测 + 实机烟雾测）
+    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（47 项离线单测 + 实机烟雾测）
         └── Program.cs
 ```
 
@@ -234,7 +254,7 @@ claude-env-guard/
 
 ### 1. 离线单元测试（47 项断言，秒级完成）
 
-覆盖 Cloudflare Trace 解析、不支持地区判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释与 `strict-route`、Chrome DoH 识别、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、配置加载与报告生成：
+覆盖 Cloudflare Trace 解析、不支持地区判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释与 `strict-route`、Chrome DoH/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、配置加载与报告生成：
 
 ```powershell
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
