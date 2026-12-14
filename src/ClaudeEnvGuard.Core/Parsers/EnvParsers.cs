@@ -144,15 +144,24 @@ namespace ClaudeEnvGuard.Core.Parsers
             return list;
         }
 
+        public static string FormatEvidence(string source, string observed, string basis)
+        {
+            return $"【数据来源】{source}\n【实测数据】{observed}\n【判定依据】{basis}";
+        }
+
         public static DnsLeakAssessment AssessDnsEntries(IReadOnlyList<BashWsDnsEntry> entries, string? expectedCountryCode)
         {
+            const string source = "https://{1..5}.{testId}.bash.ws 随机子域探测 + https://bash.ws/dnsleak/test/{testId}?json";
             if (entries.Count == 0)
             {
                 return new DnsLeakAssessment
                 {
                     Status = CheckStatus.Warn,
                     Summary = "未捕获到 DNS 记录（可重试或运行 WebRTC 深度检测）",
-                    Detail = "bash.ws 未返回有效 DNS 探测条目。",
+                    Detail = FormatEvidence(
+                        source,
+                        "返回 0 条 DNS 解析记录",
+                        "未捕获到权威 DNS 出口记录，无法确认是否存在 DNS 泄露，建议重试或点击「WebRTC 深度检测」核验。"),
                     TotalCount = 0,
                     CnCount = 0
                 };
@@ -161,7 +170,8 @@ namespace ClaudeEnvGuard.Core.Parsers
             var cnEntries = entries.Where(e => string.Equals(e.Country, "cn", StringComparison.OrdinalIgnoreCase)).ToList();
             var countries = entries.Select(e => e.Country.ToUpperInvariant()).Where(c => !string.IsNullOrWhiteSpace(c)).Distinct().OrderBy(c => c).ToList();
             var orgs = entries.Select(e => e.Org).Where(o => !string.IsNullOrWhiteSpace(o)).Distinct().OrderBy(o => o).ToList();
-            var detail = string.Join(Environment.NewLine, entries.Select(e => $"{e.Ip}  [{e.Country.ToUpperInvariant()}]  {e.Org}"));
+            var rawLines = string.Join("\n  ", entries.Select(e => $"{e.Ip}  [{e.Country.ToUpperInvariant()}]  {e.Org}"));
+            var observed = $"共捕获 {entries.Count} 条 DNS（中国 DNS：{cnEntries.Count} 条，国家：[{string.Join(", ", countries)}]）\n  {rawLines}";
 
             if (cnEntries.Count > 0)
             {
@@ -170,7 +180,10 @@ namespace ClaudeEnvGuard.Core.Parsers
                 {
                     Status = CheckStatus.Fail,
                     Summary = $"发现 {cnEntries.Count} 个中国 DNS 泄露：{cnDesc}",
-                    Detail = detail,
+                    Detail = FormatEvidence(
+                        source,
+                        observed,
+                        "红线规则：检出任意 [CN] 国内 DNS 即判定为高风险 DNS 泄露（出口在海外但域名由国内运营商解析，易触发地区风控）。请确保禁用 Windows 多宿主 DNS 且 Clash 开启 strict-route: true。"),
                     TotalCount = entries.Count,
                     CnCount = cnEntries.Count
                 };
@@ -185,7 +198,10 @@ namespace ClaudeEnvGuard.Core.Parsers
                     {
                         Status = CheckStatus.Warn,
                         Summary = $"0 中国 DNS，但 DNS 地区 [{string.Join(", ", countries)}] 与出口国 [{expected}] 不完全一致",
-                        Detail = detail,
+                        Detail = FormatEvidence(
+                            source,
+                            observed + $"\n  期望出口国家：[{expected}]",
+                            "未检出国内 DNS，但权威 DNS 所在国家与出口 IP 国家不完全一致（可能由 #自动选择 绑死 DNS 或主组与 Claude-US 分流跨区所致），标为提示。"),
                         TotalCount = entries.Count,
                         CnCount = 0
                     };
@@ -196,7 +212,10 @@ namespace ClaudeEnvGuard.Core.Parsers
             {
                 Status = CheckStatus.Ok,
                 Summary = $"0 中国 DNS，全部 {entries.Count} 条均在 [{string.Join(", ", countries)}] ({string.Join(", ", orgs)})",
-                Detail = detail,
+                Detail = FormatEvidence(
+                    source,
+                    observed,
+                    "0 条国内 DNS 且所有 DNS 解析出口均与目标出口地区一致，判定通过。"),
                 TotalCount = entries.Count,
                 CnCount = 0
             };
@@ -768,6 +787,7 @@ namespace ClaudeEnvGuard.Core.Parsers
 
         public static (CheckStatus Status, string Summary, string Detail) EvaluateProxyCheck(ProxyCheckData data, string ip)
         {
+            var source = $"https://proxycheck.io/v2/{ip}?vpn=3&asn=1&risk=2";
             if (!data.Success)
             {
                 var isLimit = string.Equals(data.Status, "denied", StringComparison.OrdinalIgnoreCase)
@@ -776,7 +796,10 @@ namespace ClaudeEnvGuard.Core.Parsers
                 var sum = isLimit
                     ? "proxycheck.io 免 Key 每日限额已满（同出口今日查询过多，跳过）"
                     : $"proxycheck.io 暂不可用（{data.Status}，跳过）";
-                var det = $"IP：{ip}\n状态：{data.Status}\n说明：{(string.IsNullOrWhiteSpace(data.Message) ? "无详细信息" : data.Message)}\n提示：免 Key 每日每 IP 限 100 次查询；若刚切换节点即提示限额已满，通常说明该共享出口今日已有大量用户查询过 proxycheck.io。";
+                var det = FormatEvidence(
+                    source,
+                    $"IP={ip} · status={data.Status} · message={(string.IsNullOrWhiteSpace(data.Message) ? "无" : data.Message)}",
+                    "免 Key 接口每 IP 每日限 100 次查询，受限或异常时自动降级为信息提示，不误报红线；若刚切节点即限额已满，通常说明该共享出口今日已有大量用户查询过 proxycheck.io。");
                 return (CheckStatus.Info, sum, det);
             }
 
@@ -791,15 +814,18 @@ namespace ClaudeEnvGuard.Core.Parsers
 
             CheckStatus status;
             string verdict;
+            string basis;
             if (data.Vpn || data.Proxy)
             {
                 status = CheckStatus.Fail;
                 verdict = $"被标为公开代理/VPN（VPN={vpnStr} · Proxy={proxyStr}{opPart}）· 风险分 {riskStr} · 估算设备：{devStr}";
+                basis = "规则：proxycheck.io 返回 vpn=yes 或 proxy=yes 即判定高风险（已进入公开代理/VPN 情报库）。";
             }
             else if (data.Risk.HasValue && data.Risk.Value >= 67)
             {
                 status = CheckStatus.Fail;
                 verdict = $"风险分偏高 {riskStr} · VPN=否 · Proxy=否 · 估算设备：{devStr}{typePart}";
+                basis = "规则：风险分 >= 67 判定高风险（普通机房基准通常为 33，50~66 为提示，>= 67 为高风险）。";
             }
             else if ((data.DeviceAddress.HasValue && data.DeviceAddress.Value >= 20)
                      || (data.Risk.HasValue && data.Risk.Value >= 50))
@@ -809,27 +835,26 @@ namespace ClaudeEnvGuard.Core.Parsers
                     ? $"估算单 IP 共享设备偏多（{data.DeviceAddress.Value} 台）"
                     : $"风险分中等偏高（{riskStr}）";
                 verdict = $"{reason} · VPN=否 · Proxy=否 · 估算设备：{devStr}{typePart}";
+                basis = "规则：单 IP 估算联网设备 >= 20 或风险分 50~66 标为提示（注：设备数为遥测估算值，不等于机场实时在线人数）。";
             }
             else
             {
                 status = CheckStatus.Ok;
                 verdict = $"VPN=否 · Proxy=否 · 风险分 {riskStr} · 估算设备：{devStr}{typePart}";
+                basis = "规则：vpn=no、proxy=no、风险分 < 50 且单 IP 估算设备 < 20 判定通过（注：设备数为遥测估算值，0 不代表绝对独享）。";
             }
 
-            var detailLines = new List<string>
+            var obsLines = new List<string>
             {
-                $"IP：{ip}",
-                $"VPN 标记：{vpnStr}，Proxy 标记：{proxyStr}",
-                $"类型：{(string.IsNullOrWhiteSpace(data.Type) ? "未知" : data.Type)}，风险分：{riskStr}（机房常见基准约 33，>=67 为高风险）",
+                $"IP={ip} · VPN={vpnStr} · Proxy={proxyStr} · 类型={(string.IsNullOrWhiteSpace(data.Type) ? "未知" : data.Type)} · 风险分={riskStr}",
                 $"估算联网设备数：{devStr}"
             };
             if (!string.IsNullOrWhiteSpace(data.OperatorName))
-                detailLines.Add($"识别代理商/VPN 品牌：{data.OperatorName}");
+                obsLines.Add($"识别代理/VPN 品牌：{data.OperatorName}");
             if (!string.IsNullOrWhiteSpace(data.Asn) || !string.IsNullOrWhiteSpace(data.Provider))
-                detailLines.Add($"ASN / 服务商：{data.Asn} · {data.Provider}（网段 {data.Range}）");
-            detailLines.Add("说明：设备数为 proxycheck.io 遥测估算值（用于识别大规模共享/公共代理），不等于机场实时在线人数；0 不代表绝对独享。");
+                obsLines.Add($"ASN/服务商：{data.Asn} · {data.Provider}（网段 {data.Range}）");
 
-            return (status, verdict, string.Join("\n", detailLines));
+            return (status, verdict, FormatEvidence(source, string.Join("；", obsLines), basis));
         }
 
         public static (CheckStatus Status, string Summary, string Detail) EvaluateGeoIpConsistency(
@@ -837,6 +862,7 @@ namespace ClaudeEnvGuard.Core.Parsers
             string? ipApiCountry,
             string? proxyCheckCountry)
         {
+            const string source = "三库国家码交叉比对（claude.ai/cdn-cgi/trace + ip-api.com + proxycheck.io，零额外请求）";
             var sources = new List<(string Name, string Code)>();
             if (!string.IsNullOrWhiteSpace(cfLoc)) sources.Add(("Cloudflare", cfLoc.Trim().ToUpperInvariant()));
             if (!string.IsNullOrWhiteSpace(ipApiCountry)) sources.Add(("ip-api", ipApiCountry.Trim().ToUpperInvariant()));
@@ -847,7 +873,7 @@ namespace ClaudeEnvGuard.Core.Parsers
                 var single = sources.Count == 1 ? $"{sources[0].Name}={sources[0].Code}" : "无";
                 return (CheckStatus.Info,
                     $"可用 GeoIP 源不足 2 个（当前：{single}），跳过跨库比对",
-                    "至少需要 2 个 GeoIP 数据源返回国家码才能执行归属地一致性比对。");
+                    FormatEvidence(source, $"可用源={sources.Count}（{single}）", "至少需要 2 个 GeoIP 数据源返回国家码才执行跨库归属地一致性比对。"));
             }
 
             var tagList = string.Join(" · ", sources.Select(s => $"{s.Name}={s.Code}"));
@@ -860,7 +886,7 @@ namespace ClaudeEnvGuard.Core.Parsers
                 var label = sources.Count == 3 ? "三库完全一致" : "两库一致";
                 return (CheckStatus.Ok,
                     $"{label} [{code}]（{tagList}）",
-                    $"参与比对数据源：{sources.Count} 个\n各库国家码：{tagList}\n结论：未发现跨国广播 IP 归属地分歧。");
+                    FormatEvidence(source, tagList, "参与比对的各 GeoIP 数据库返回国家码完全一致且为受支持地区，未发现跨国广播 IP 归属分歧，判定通过。"));
             }
 
             if (unsupportedSources.Count > 0)
@@ -868,12 +894,12 @@ namespace ClaudeEnvGuard.Core.Parsers
                 var badPart = string.Join("、", unsupportedSources.Select(s => $"{s.Name}={s.Code}"));
                 return (CheckStatus.Fail,
                     $"检测到跨国广播 IP 且包含受限地区（{tagList}）",
-                    $"各库国家码：{tagList}\n命中受限地区：{badPart}\n风险说明：不同 GeoIP 数据库对该 IP 归属地结论不一致且包含 Claude 不支持地区，容易触发 403 或 KYC，建议更换原生归属一致的节点。");
+                    FormatEvidence(source, $"{tagList}（命中受限地区：{badPart}）", "规则：任一 GeoIP 库将该 IP 归属到 Claude 不支持地区即判定高风险，容易触发 403 或 KYC，建议更换原生归属一致节点。"));
             }
 
             return (CheckStatus.Warn,
                 $"多库归属地存在跨国分歧（{tagList}）— 疑似广播 IP",
-                $"各库国家码：{tagList}\n风险说明：该出口 IP 在不同 GeoIP 库中被判为不同国家（常见于跨国广播 IP），Anthropic 侧命中不同库时可能导致地区判定波动，建议优先使用三库一致的节点。");
+                FormatEvidence(source, tagList, "规则：各库均为受支持地区但国家码不一致（常见于跨国广播 IP），Anthropic 命中不同库时可能导致地区判定波动，标为提示。"));
         }
 
         public static (CheckStatus Status, string Summary, string Detail) EvaluateIpDrift(
@@ -881,15 +907,15 @@ namespace ClaudeEnvGuard.Core.Parsers
             EgressSnapshot current,
             string? storePath = null)
         {
+            var source = $"本机历史基准文件（{(string.IsNullOrWhiteSpace(storePath) ? "%LOCALAPPDATA%\\ClaudeEnvGuard\\egress-history.json" : storePath)}）";
             var currCountry = (current.CountryCode ?? "").Trim().ToUpperInvariant();
             var currRegion = !string.IsNullOrWhiteSpace(current.RegionCity) ? current.RegionCity : (string.IsNullOrWhiteSpace(currCountry) ? "未知地区" : currCountry);
-            var pathNote = !string.IsNullOrWhiteSpace(storePath) ? $"\n历史记录文件：{storePath}" : "";
 
             if (previous == null || string.IsNullOrWhiteSpace(previous.ExitIp))
             {
                 return (CheckStatus.Info,
                     $"首次记录基准出口：{current.ExitIp}（{currRegion}），下次体检起自动监测漂移",
-                    $"当前基准 IP：{current.ExitIp}\n当前地区：{currRegion}{pathNote}");
+                    FormatEvidence(source, $"本次写入基准：IP={current.ExitIp} · 地区={currRegion}", "本机尚无历史出口记录，首次写入后下次体检即可自动监测静默换 IP 或跨国漂移。"));
             }
 
             var prevCountry = (previous.CountryCode ?? "").Trim().ToUpperInvariant();
@@ -897,12 +923,13 @@ namespace ClaudeEnvGuard.Core.Parsers
             var elapsed = current.RecordedAtUtc - previous.RecordedAtUtc;
             if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
             var elapsedText = FormatElapsedChinese(elapsed);
+            var obsBase = $"上次={previous.ExitIp}（{prevRegion}，{previous.RecordedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}）→ 本次={current.ExitIp}（{currRegion}，间隔 {elapsedText}）";
 
             if (string.Equals(previous.ExitIp.Trim(), current.ExitIp.Trim(), StringComparison.OrdinalIgnoreCase))
             {
                 return (CheckStatus.Ok,
                     $"出口 IP 稳定未变：{current.ExitIp}（{currRegion} · 距上次 {elapsedText}）",
-                    $"上次记录：{previous.ExitIp}（{prevRegion}，{previous.RecordedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}）\n当前出口：{current.ExitIp}（{currRegion}）{pathNote}");
+                    FormatEvidence(source, obsBase, "本次出口 IP 与上次本机基准完全一致，未发生节点或落地 IP 漂移，判定通过。"));
             }
 
             var prevPrefix32 = GetIpv6Prefix32(previous.ExitIp);
@@ -912,7 +939,7 @@ namespace ClaudeEnvGuard.Core.Parsers
             {
                 return (CheckStatus.Info,
                     $"出口仍在同一 IPv6 动态池（{currPrefix32} · {currRegion} · 距上次 {elapsedText}）",
-                    $"上次记录：{previous.ExitIp}（{prevRegion}，{previous.RecordedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}）\n当前出口：{current.ExitIp}（{currRegion}）\n说明：该节点服务端对 IPv6 出口采用同 /32 池动态分配。{pathNote}");
+                    FormatEvidence(source, obsBase, $"两次均为 IPv6 且同属 {currPrefix32} 网段，属远端服务端同池动态分配，标为信息提示。"));
             }
 
             var isCrossCountry = !string.IsNullOrWhiteSpace(prevCountry)
@@ -925,14 +952,17 @@ namespace ClaudeEnvGuard.Core.Parsers
                 var prefix = elapsed.TotalHours < 24
                     ? $"24 小时内发生跨国漂移（距上次 {elapsedText}）"
                     : $"出口已跨国变更（距上次 {elapsedText}）";
+                var basis = elapsed.TotalHours < 24
+                    ? "规则：24 小时内发生跨国出口变更标为提示（短时间高频跨国跳 IP 易触发 Claude 风控/人机验证；若非主动换区请检查 Clash 节点）。"
+                    : "规则：距上次已超 24 小时发生跨国变更，记录为信息提示（已更新基准）。";
                 return (status,
                     $"{prefix}：{prevCountry} ({previous.ExitIp}) → {currCountry} ({current.ExitIp})",
-                    $"上次记录：{previous.ExitIp}（{prevRegion}，{previous.RecordedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}）\n当前出口：{current.ExitIp}（{currRegion}）\n提示：短时间高频跨国切换出口 IP 容易触发 Claude 风控/人机验证；若非主动换区，请检查 Clash 节点是否被切走。{pathNote}");
+                    FormatEvidence(source, obsBase, basis));
             }
 
             return (CheckStatus.Info,
                 $"同国更换出口 IP（{currCountry} · 距上次 {elapsedText}）：{previous.ExitIp} → {current.ExitIp}",
-                $"上次记录：{previous.ExitIp}（{prevRegion}，{previous.RecordedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}）\n当前出口：{current.ExitIp}（{currRegion}）\n说明：出口仍在同一国家，可能是机场更换了落地 IP 或你手动切换了同区节点。{pathNote}");
+                FormatEvidence(source, obsBase, "规则：出口仍在同一国家但 IP 变更（可能是机场换了落地机或切换了同国节点），标为信息提示。"));
         }
 
         private static string FormatElapsedChinese(TimeSpan elapsed)
@@ -946,6 +976,7 @@ namespace ClaudeEnvGuard.Core.Parsers
         public static (CheckStatus Status, string Summary, string Detail) EvaluateEgressStability(
             IReadOnlyList<string> observedIps)
         {
+            const string source = "https://claude.ai/cdn-cgi/trace（禁用连接复用 Connection: close，连续新建 3 次独立 TCP 连接）";
             var valid = (observedIps ?? Array.Empty<string>())
                 .Where(s => !string.IsNullOrWhiteSpace(s))
                 .Select(s => s.Trim())
@@ -955,15 +986,16 @@ namespace ClaudeEnvGuard.Core.Parsers
             {
                 return (CheckStatus.Info,
                     $"有效独立连接样本不足（仅 {valid.Count} 次），跳过出口锁定判定",
-                    "需要至少 2 次独立连接返回出口 IP 才能检测是否存在多 IP 轮询/负载均衡出口。");
+                    FormatEvidence(source, $"成功样本数={valid.Count}（{(valid.Count > 0 ? valid[0] : "无")}）", "至少需要 2 次独立连接成功返回 IP 才能判定是否存在多 IP 轮询出口。"));
             }
 
             var distinct = valid.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var seq = string.Join(" → ", valid);
             if (distinct.Count == 1)
             {
                 return (CheckStatus.Ok,
                     $"连续 {valid.Count} 次独立连接均锁定同一出口 IP（{distinct[0]}）",
-                    $"探测目标：https://claude.ai/cdn-cgi/trace（关闭连接复用，逐次新建 TCP 连接）\n样本序列：{string.Join(" → ", valid)}\n结论：当前 Claude 链路出口稳定，未发现多 IP 轮询池行为。");
+                    FormatEvidence(source, $"样本序列（{valid.Count} 次）：{seq}", "规则：多次独立新建连接均返回同一出口 IP，确认 Claude 链路无多 IP 轮询/负载均衡池行为，判定通过。"));
             }
 
             var v6Prefixes = distinct.Select(GetIpv6Prefix32).ToList();
@@ -973,12 +1005,12 @@ namespace ClaudeEnvGuard.Core.Parsers
                 var prefix = v6Prefixes[0]!;
                 return (CheckStatus.Warn,
                     $"检测到服务端 IPv6 池动态轮换（{prefix} · {valid.Count} 次连接出现 {distinct.Count} 个不同 IPv6）",
-                    $"探测目标：https://claude.ai/cdn-cgi/trace（关闭连接复用）\n样本序列：{string.Join(" → ", valid)}\n说明：远端代理服务器对双栈目标（如 claude.ai）按连接随机分配同 /32 网段 IPv6（常见于机场 IPv6 池）。虽然仍在同一地区网段，但高频变动可能让 Cloudflare 验证失效或增加风控权重，建议优先选择固定单 IPv4 出口节点。");
+                    FormatEvidence(source, $"样本序列（{valid.Count} 次）：{seq}（同属 {prefix}）", "规则：远端代理节点对双栈目标（claude.ai）按连接随机分配同 /32 网段 IPv6（常见于机场 IPv6 池），标为提示；高频变动易导致 Cloudflare 验证刷新，建议优先选固定单 IPv4 出口节点。"));
             }
 
             return (CheckStatus.Fail,
                 $"检测到多 IP 轮询/负载均衡出口（{valid.Count} 次连接出现 {distinct.Count} 个不同 IP）",
-                $"探测目标：https://claude.ai/cdn-cgi/trace（关闭连接复用）\n样本序列：{string.Join(" → ", valid)}\n不同出口 IP：{string.Join("、", distinct)}\n风险说明：同一节点每次新连接随机切换出口 IP，会导致单次对话期间 IP 频繁跳动，极易触发 Cloudflare 验证或账号风控，建议立即更换为单出口固定节点。");
+                FormatEvidence(source, $"样本序列（{valid.Count} 次）：{seq}；不同 IP：{string.Join("、", distinct)}", "规则：多次独立连接出现多个不同 IPv4 或跨网段 IP，属于多出口轮询池，会导致单次对话期间 IP 频繁跳动并触发风控，判定高风险。"));
         }
 
         public static string? GetIpv6Prefix32(string? ip)

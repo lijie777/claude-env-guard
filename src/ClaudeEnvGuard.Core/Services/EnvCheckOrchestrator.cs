@@ -174,6 +174,13 @@ namespace ClaudeEnvGuard.Core.Services
                     _ => "...."
                 };
                 sb.AppendLine($"[{tag}] {item.Title}: {item.Summary}");
+                if (!string.IsNullOrWhiteSpace(item.Detail))
+                {
+                    foreach (var line in item.Detail.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        sb.AppendLine($"    {line}");
+                    }
+                }
             }
             return sb.ToString();
         }

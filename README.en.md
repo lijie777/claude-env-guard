@@ -59,7 +59,7 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
   - **Automatic Quick Scan (19 concurrent checks, ~5–14s)**: Runs on startup with progressive per-card updates and built-in cold-start retry handling.
   - **On-Demand Deep Browser Check (~10–12s)**: Launches your local Chrome or Edge in `--headless=new` mode using native `ClientWebSocket` CDP (no Playwright or Electron bundle), inspects live WebRTC, DNS, browser IPv6 probes on `https://ipleak.net`, and live `Intl` timezone/languages, then cleanly shuts down via `Browser.close` with zero temp directory leftovers.
 - **Safe, Reversible One-Click Fixes**: Starts with standard user privileges (no annoying UAC prompt on launch). Elevates on demand (`runas`) only when you click an admin fix, with strict system whitelists for timezone IDs and network adapter names.
-- **Red-Line Gated Quick Launch**: Modern dark dashboard grouped into *Red-Line Leak Prevention*, *IP Reputation & Environment Consistency*, and *Local Compatibility*. Once quick checks finish with **0 high-risk failures**, the top bar unlocks emerald-green **Open claude.ai** and **Launch Claude Code CLI** buttons (automatically locked whenever a red-line failure is detected).
+- **Red-Line Gated Quick Launch**: Modern dark dashboard grouped into *Red-Line Leak Prevention*, *IP Reputation & Environment Consistency*, and *Local Compatibility*. Once quick checks finish with **0 high-risk failures**, the top bar unlocks emerald-green **Open claude.ai** and **Launch Claude Code CLI** buttons (automatically locked whenever a red-line failure is detected). Every check card and the copied text report include structured **Source / Observed Data / Verdict Criteria** evidence.
 
 ---
 
@@ -131,7 +131,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# Run unit tests (83 offline assertions)
+# Run unit tests (86 offline assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Launch WPF GUI
@@ -234,7 +234,7 @@ claude-env-guard/
 │       ├── Styles/Theme.xaml                             # Slate Dark UI theme
 │       ├── ViewModels/                                   # Commands, item & main ViewModels
 │       └── Views/                                        # MainWindow.xaml / .cs
-└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (83 unit + live E2E)
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (86 unit + live E2E)
 ```
 
 ---
@@ -242,7 +242,7 @@ claude-env-guard/
 ## Running Tests
 
 ```powershell
-# Offline unit tests (83 assertions)
+# Offline unit tests (86 assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Live end-to-end verification (hits live network endpoints + local headless Chrome)

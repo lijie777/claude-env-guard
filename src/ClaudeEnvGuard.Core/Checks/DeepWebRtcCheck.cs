@@ -155,18 +155,17 @@ namespace ClaudeEnvGuard.Core.Checks
                                  && !string.IsNullOrWhiteSpace(parsed.BrowserTimezone)
                                  && !string.Equals(parsed.BrowserTimezone, context.IanaTimezone, StringComparison.OrdinalIgnoreCase);
 
-                var detailSb = new StringBuilder();
-                detailSb.AppendLine($"检测内核：{Path.GetFileName(browserExe)} (Headless)");
-                detailSb.AppendLine($"浏览器真实 Intl 时区：{parsed.BrowserTimezone ?? "(未知)"}（节点时区：{context.IanaTimezone ?? "(未知)"}）");
-                detailSb.AppendLine($"浏览器真实语言：{(parsed.BrowserLanguages.Count > 0 ? string.Join(", ", parsed.BrowserLanguages) : "(默认)")}");
-                detailSb.AppendLine($"浏览器 IPv6 探针：{(ipv6Leaked ? $"暴露 {parsed.ExposedIpv6}" : (parsed.Ipv6NotReachable ? "不可达（无泄露）" : "未检出"))}");
-                detailSb.AppendLine($"WebRTC 公网 IP：{(parsed.WebRtcPublicIps.Count > 0 ? string.Join(", ", parsed.WebRtcPublicIps) : "(无)")}");
-                detailSb.AppendLine($"WebRTC mDNS 匿名地址：{(parsed.WebRtcMdnsHosts.Count > 0 ? string.Join(", ", parsed.WebRtcMdnsHosts) : "(无)")}");
-                detailSb.AppendLine($"ipleak.net 检出 DNS 数：{parsed.DnsLines.Count}（中国 DNS：{parsed.ChinaDnsLines.Count}）");
+                var deepSource = $"本机 {Path.GetFileName(browserExe)} --headless=new（独立临时空白 Profile + 原生 CDP）实测 https://ipleak.net + JS Intl.DateTimeFormat/navigator.languages";
+                var obsSb = new StringBuilder();
+                obsSb.Append($"浏览器真实 Intl 时区={parsed.BrowserTimezone ?? "(未知)"}（节点时区={context.IanaTimezone ?? "(未知)"}）");
+                obsSb.Append($" · 浏览器语言={(parsed.BrowserLanguages.Count > 0 ? string.Join(", ", parsed.BrowserLanguages) : "(默认)")}");
+                obsSb.Append($" · IPv6 探针={(ipv6Leaked ? $"暴露 {parsed.ExposedIpv6}" : (parsed.Ipv6NotReachable ? "不可达(无泄露)" : "未检出"))}");
+                obsSb.Append($" · WebRTC 公网 IP={(parsed.WebRtcPublicIps.Count > 0 ? string.Join(", ", parsed.WebRtcPublicIps) : "(无)")}");
+                obsSb.Append($" · WebRTC mDNS={(parsed.WebRtcMdnsHosts.Count > 0 ? string.Join(", ", parsed.WebRtcMdnsHosts) : "(无)")}");
+                obsSb.Append($" · DNS 检出={parsed.DnsLines.Count} 条（中国 DNS={parsed.ChinaDnsLines.Count} 条）");
                 if (parsed.DnsLines.Count > 0)
                 {
-                    detailSb.AppendLine("--- DNS 列表 (前 15 条) ---");
-                    foreach (var line in parsed.DnsLines.Take(15)) detailSb.AppendLine(line);
+                    foreach (var line in parsed.DnsLines.Take(15)) obsSb.Append($"\n  DNS: {line}");
                 }
 
                 if (webrtcLeaked || dnsLeaked || ipv6Leaked)
@@ -182,7 +181,10 @@ namespace ClaudeEnvGuard.Core.Checks
                         Category = Category,
                         Status = CheckStatus.Fail,
                         Summary = string.Join("；", issues),
-                        Detail = detailSb.ToString().Trim(),
+                        Detail = EnvParsers.FormatEvidence(
+                            deepSource,
+                            obsSb.ToString(),
+                            $"红线规则：真实浏览器环境下检出 WebRTC 异常公网 IP（允许出口：{(allowedIps.Count > 0 ? string.Join("/", allowedIps) : "无")}）、中国 DNS 或浏览器公网 IPv6 泄露，判定高风险。"),
                         FixAction = dnsLeaked ? FixActionType.OpenClashVergeGuide : FixActionType.None,
                         FixLabel = dnsLeaked ? "检查严格路由" : ""
                     };
@@ -204,7 +206,10 @@ namespace ClaudeEnvGuard.Core.Checks
                         Category = Category,
                         Status = CheckStatus.Warn,
                         Summary = $"WebRTC/DNS/IPv6 无泄露，但浏览器时区 ({parsed.BrowserTimezone}) 与节点 ({context.IanaTimezone}) 不一致（请重启浏览器同步）",
-                        Detail = detailSb.ToString().Trim()
+                        Detail = EnvParsers.FormatEvidence(
+                            deepSource,
+                            obsSb.ToString(),
+                            "规则：WebRTC、浏览器 DNS 与 IPv6 均 0 泄露，但浏览器实测 Intl 时区与节点时区不一致，标为提示（同步系统时区后重启 Chrome 即可对齐）。")
                     };
                 }
 
@@ -215,7 +220,10 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Ok,
                     Summary = $"{webrtcSummary}{mdnsSummary}{dnsSummary}{tzSummary}",
-                    Detail = detailSb.ToString().Trim()
+                    Detail = EnvParsers.FormatEvidence(
+                        deepSource,
+                        obsSb.ToString(),
+                        "规则：真实无头浏览器实测 WebRTC 公网 IP 仅限代理出口、mDNS 隐藏局域网 IP、0 中国 DNS、无 IPv6 泄露且浏览器 Intl 时区与节点一致，判定通过。")
                 };
             }
             catch (OperationCanceledException)

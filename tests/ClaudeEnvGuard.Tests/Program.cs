@@ -415,6 +415,18 @@ rules:
             Assert(v6Only.TargetIp == "2602:fbf1:ac27::1" && !v6Only.UsedDualStackIpv4,
                 "SelectReputationTargetIp falls back to IPv6 when ExitIpv4 is absent");
 
+            // 22. Structured 3-part evidence detail & report export
+            Assert(pcCleanEval.Detail.Contains("【数据来源】") && pcCleanEval.Detail.Contains("【实测数据】") && pcCleanEval.Detail.Contains("【判定依据】"),
+                "EvaluateProxyCheck emits structured Source/Observed/Basis detail");
+            Assert(geoMatch.Detail.Contains("【数据来源】") && driftSame.Detail.Contains("【判定依据】") && stabOk.Detail.Contains("【数据来源】"),
+                "GeoIP/Drift/Stability evaluators emit structured 3-part evidence");
+            var detailedReport = EnvCheckOrchestrator.BuildTextReport(
+                new[] { new CheckItemResult { Id = "test", Title = "Demo", Status = CheckStatus.Ok, Summary = "ok", Detail = EnvParsers.FormatEvidence("https://example.com", "val=1", "rule=1") } },
+                new EnvContext { ExitIp = "203.0.113.10", CountryCode = "US" },
+                nowUtc);
+            Assert(detailedReport.Contains("【数据来源】https://example.com") && detailedReport.Contains("【判定依据】rule=1"),
+                "BuildTextReport includes indented structured Detail evidence");
+
             Console.WriteLine($"\nSummary: {_passed} passed, {_failed} failed.");
             return _failed == 0 ? 0 : 1;
         }
