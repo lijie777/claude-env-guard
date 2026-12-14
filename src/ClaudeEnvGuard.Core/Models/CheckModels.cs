@@ -143,4 +143,21 @@ namespace ClaudeEnvGuard.Core.Models
         public bool HasClaudeUsRules { get; init; }
         public bool HasClaudeUsDnsPolicy { get; init; }
     }
+
+    public sealed class ProxyCheckData
+    {
+        public bool Success { get; init; }
+        public string Status { get; init; } = "";
+        public string Message { get; init; } = "";
+        public bool Proxy { get; init; }
+        public bool Vpn { get; init; }
+        public string Type { get; init; } = "";
+        public int? Risk { get; init; }
+        public int? DeviceAddress { get; init; }
+        public int? DeviceSubnet { get; init; }
+        public string? OperatorName { get; init; }
+        public string? Asn { get; init; }
+        public string? Range { get; init; }
+        public string? Provider { get; init; }
+    }
 }

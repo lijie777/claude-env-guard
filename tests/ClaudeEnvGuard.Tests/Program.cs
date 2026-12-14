@@ -273,6 +273,44 @@ rules:
             });
             Assert(!vm.CanFix && lastObservedCanFix == false, "CheckItemViewModel notifies CanFix=false after Apply clears fix");
 
+            // 17. proxycheck.io JSON parser & evaluator
+            var pcClean = EnvParsers.ParseProxyCheckJson(
+                @"{""status"":""ok"",""203.0.113.10"":{""asn"":""AS16509"",""range"":""203.0.113.0/24"",""provider"":""Amazon"",""devices"":{""address"":0,""subnet"":0},""risk"":33,""vpn"":""no"",""proxy"":""no"",""type"":""Hosting""}}",
+                "203.0.113.10");
+            var pcCleanEval = EnvParsers.EvaluateProxyCheck(pcClean, "203.0.113.10");
+            Assert(pcClean.Success && pcClean.Risk == 33 && pcClean.DeviceAddress == 0 && pcCleanEval.Status == CheckStatus.Ok,
+                "EvaluateProxyCheck marks clean Hosting IP (risk=33, devices=0) as Ok");
+
+            var pcCrowded = EnvParsers.ParseProxyCheckJson(
+                @"{""status"":""ok"",""203.0.113.11"":{""devices"":{""address"":35,""subnet"":800},""risk"":33,""vpn"":""no"",""proxy"":""no"",""type"":""Hosting""}}",
+                "203.0.113.11");
+            var pcCrowdedEval = EnvParsers.EvaluateProxyCheck(pcCrowded, "203.0.113.11");
+            Assert(pcCrowded.Success && pcCrowdedEval.Status == CheckStatus.Warn && pcCrowdedEval.Summary.Contains("35"),
+                "EvaluateProxyCheck warns on high estimated device count (>=20)");
+
+            var pcVpn = EnvParsers.ParseProxyCheckJson(
+                @"{""status"":""ok"",""203.0.113.12"":{""devices"":{""address"":12,""subnet"":90},""risk"":66,""vpn"":""yes"",""proxy"":""yes"",""type"":""VPN"",""operator"":{""name"":""Mullvad""}}}",
+                "203.0.113.12");
+            var pcVpnEval = EnvParsers.EvaluateProxyCheck(pcVpn, "203.0.113.12");
+            Assert(pcVpn.Success && pcVpn.Vpn && pcVpn.OperatorName == "Mullvad" && pcVpnEval.Status == CheckStatus.Fail && pcVpnEval.Summary.Contains("Mullvad"),
+                "EvaluateProxyCheck fails on confirmed VPN/Proxy and shows operator");
+
+            var pcHighRisk = EnvParsers.ParseProxyCheckJson(
+                @"{""status"":""ok"",""203.0.113.13"":{""devices"":{""address"":2,""subnet"":10},""risk"":75,""vpn"":""no"",""proxy"":""no"",""type"":""Hosting""}}",
+                "203.0.113.13");
+            var pcHighRiskEval = EnvParsers.EvaluateProxyCheck(pcHighRisk, "203.0.113.13");
+            Assert(pcHighRiskEval.Status == CheckStatus.Fail, "EvaluateProxyCheck fails on risk >= 67");
+
+            var pcDenied = EnvParsers.ParseProxyCheckJson(
+                @"{""status"":""denied"",""message"":""Your daily limit of 100 queries has been exhausted.""}",
+                "203.0.113.14");
+            var pcDeniedEval = EnvParsers.EvaluateProxyCheck(pcDenied, "203.0.113.14");
+            Assert(!pcDenied.Success && pcDeniedEval.Status == CheckStatus.Info && pcDeniedEval.Summary.Contains("限额"),
+                "EvaluateProxyCheck downgrades daily quota exhaustion to Info");
+
+            var pcBad = EnvParsers.ParseProxyCheckJson("not-json", "203.0.113.15");
+            Assert(!pcBad.Success, "ParseProxyCheckJson handles malformed JSON safely");
+
             Console.WriteLine($"\nSummary: {_passed} passed, {_failed} failed.");
             return _failed == 0 ? 0 : 1;
         }

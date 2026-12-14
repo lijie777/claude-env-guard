@@ -674,5 +674,161 @@ namespace ClaudeEnvGuard.Core.Parsers
 
             return (CheckStatus.Warn, $"收到非预期响应 HTTP {statusCode} ({contentType ?? "unknown"}) · 耗时 {rttMs} ms{rayPart}");
         }
+
+        public static ProxyCheckData ParseProxyCheckJson(string json, string ip)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+                return new ProxyCheckData { Success = false, Status = "empty", Message = "响应为空" };
+
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                    return new ProxyCheckData { Success = false, Status = "invalid", Message = "响应格式非 JSON 对象" };
+
+                var status = root.TryGetProperty("status", out var stEl) && stEl.ValueKind == JsonValueKind.String
+                    ? (stEl.GetString() ?? "")
+                    : "";
+                var msg = root.TryGetProperty("message", out var msgEl) && msgEl.ValueKind == JsonValueKind.String
+                    ? (msgEl.GetString() ?? "")
+                    : "";
+
+                if (!string.Equals(status, "ok", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(status, "warning", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ProxyCheckData { Success = false, Status = status, Message = msg };
+                }
+
+                JsonElement ipObj = default;
+                var found = false;
+                if (!string.IsNullOrWhiteSpace(ip) && root.TryGetProperty(ip, out var directEl) && directEl.ValueKind == JsonValueKind.Object)
+                {
+                    ipObj = directEl;
+                    found = true;
+                }
+                else
+                {
+                    foreach (var prop in root.EnumerateObject())
+                    {
+                        if (prop.Value.ValueKind == JsonValueKind.Object && IPAddress.TryParse(prop.Name, out _))
+                        {
+                            ipObj = prop.Value;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!found)
+                    return new ProxyCheckData { Success = false, Status = status, Message = string.IsNullOrWhiteSpace(msg) ? "响应中未包含 IP 记录" : msg };
+
+                static string Str(JsonElement r, string name) => r.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.String ? (e.GetString() ?? "") : "";
+                static bool YesNo(JsonElement r, string name) => string.Equals(Str(r, name), "yes", StringComparison.OrdinalIgnoreCase);
+                static int? IntOpt(JsonElement r, string name) => r.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var v) ? v : (int?)null;
+
+                int? devAddr = null;
+                int? devSubnet = null;
+                if (ipObj.TryGetProperty("devices", out var devEl) && devEl.ValueKind == JsonValueKind.Object)
+                {
+                    devAddr = IntOpt(devEl, "address");
+                    devSubnet = IntOpt(devEl, "subnet");
+                }
+
+                string? opName = null;
+                if (ipObj.TryGetProperty("operator", out var opEl) && opEl.ValueKind == JsonValueKind.Object)
+                {
+                    var n = Str(opEl, "name");
+                    if (!string.IsNullOrWhiteSpace(n)) opName = n;
+                }
+
+                return new ProxyCheckData
+                {
+                    Success = true,
+                    Status = status,
+                    Message = msg,
+                    Proxy = YesNo(ipObj, "proxy"),
+                    Vpn = YesNo(ipObj, "vpn"),
+                    Type = Str(ipObj, "type"),
+                    Risk = IntOpt(ipObj, "risk"),
+                    DeviceAddress = devAddr,
+                    DeviceSubnet = devSubnet,
+                    OperatorName = opName,
+                    Asn = Str(ipObj, "asn"),
+                    Range = Str(ipObj, "range"),
+                    Provider = Str(ipObj, "provider")
+                };
+            }
+            catch (Exception ex)
+            {
+                return new ProxyCheckData { Success = false, Status = "parse_error", Message = ex.Message };
+            }
+        }
+
+        public static (CheckStatus Status, string Summary, string Detail) EvaluateProxyCheck(ProxyCheckData data, string ip)
+        {
+            if (!data.Success)
+            {
+                var isLimit = string.Equals(data.Status, "denied", StringComparison.OrdinalIgnoreCase)
+                              || data.Message.Contains("limit", StringComparison.OrdinalIgnoreCase)
+                              || data.Message.Contains("exhausted", StringComparison.OrdinalIgnoreCase);
+                var sum = isLimit
+                    ? "proxycheck.io 免 Key 每日限额已满（同出口今日查询过多，跳过）"
+                    : $"proxycheck.io 暂不可用（{data.Status}，跳过）";
+                var det = $"IP：{ip}\n状态：{data.Status}\n说明：{(string.IsNullOrWhiteSpace(data.Message) ? "无详细信息" : data.Message)}\n提示：免 Key 每日每 IP 限 100 次查询；若刚切换节点即提示限额已满，通常说明该共享出口今日已有大量用户查询过 proxycheck.io。";
+                return (CheckStatus.Info, sum, det);
+            }
+
+            var vpnStr = data.Vpn ? "是" : "否";
+            var proxyStr = data.Proxy ? "是" : "否";
+            var riskStr = data.Risk.HasValue ? $"{data.Risk.Value}/100" : "--";
+            var devStr = data.DeviceAddress.HasValue
+                ? $"单IP {data.DeviceAddress.Value} / 网段 {(data.DeviceSubnet?.ToString() ?? "--")}"
+                : "未提供";
+            var typePart = !string.IsNullOrWhiteSpace(data.Type) ? $" · 类型={data.Type}" : "";
+            var opPart = !string.IsNullOrWhiteSpace(data.OperatorName) ? $" · 服务={data.OperatorName}" : "";
+
+            CheckStatus status;
+            string verdict;
+            if (data.Vpn || data.Proxy)
+            {
+                status = CheckStatus.Fail;
+                verdict = $"被标为公开代理/VPN（VPN={vpnStr} · Proxy={proxyStr}{opPart}）· 风险分 {riskStr} · 估算设备：{devStr}";
+            }
+            else if (data.Risk.HasValue && data.Risk.Value >= 67)
+            {
+                status = CheckStatus.Fail;
+                verdict = $"风险分偏高 {riskStr} · VPN=否 · Proxy=否 · 估算设备：{devStr}{typePart}";
+            }
+            else if ((data.DeviceAddress.HasValue && data.DeviceAddress.Value >= 20)
+                     || (data.Risk.HasValue && data.Risk.Value >= 50))
+            {
+                status = CheckStatus.Warn;
+                var reason = data.DeviceAddress.HasValue && data.DeviceAddress.Value >= 20
+                    ? $"估算单 IP 共享设备偏多（{data.DeviceAddress.Value} 台）"
+                    : $"风险分中等偏高（{riskStr}）";
+                verdict = $"{reason} · VPN=否 · Proxy=否 · 估算设备：{devStr}{typePart}";
+            }
+            else
+            {
+                status = CheckStatus.Ok;
+                verdict = $"VPN=否 · Proxy=否 · 风险分 {riskStr} · 估算设备：{devStr}{typePart}";
+            }
+
+            var detailLines = new List<string>
+            {
+                $"IP：{ip}",
+                $"VPN 标记：{vpnStr}，Proxy 标记：{proxyStr}",
+                $"类型：{(string.IsNullOrWhiteSpace(data.Type) ? "未知" : data.Type)}，风险分：{riskStr}（机房常见基准约 33，>=67 为高风险）",
+                $"估算联网设备数：{devStr}"
+            };
+            if (!string.IsNullOrWhiteSpace(data.OperatorName))
+                detailLines.Add($"识别代理商/VPN 品牌：{data.OperatorName}");
+            if (!string.IsNullOrWhiteSpace(data.Asn) || !string.IsNullOrWhiteSpace(data.Provider))
+                detailLines.Add($"ASN / 服务商：{data.Asn} · {data.Provider}（网段 {data.Range}）");
+            detailLines.Add("说明：设备数为 proxycheck.io 遥测估算值（用于识别大规模共享/公共代理），不等于机场实时在线人数；0 不代表绝对独享。");
+
+            return (status, verdict, string.Join("\n", detailLines));
+        }
     }
 }

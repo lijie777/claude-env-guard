@@ -532,6 +532,59 @@ namespace ClaudeEnvGuard.Core.Checks
         }
     }
 
+    public sealed class ProxyCheckReputationCheck : IEnvCheck
+    {
+        public string Id => "proxycheck_reputation";
+        public string Title => "多源代理/VPN 标记与共享设备估算（proxycheck.io）";
+        public CheckCategory Category => CheckCategory.IpAndEnv;
+
+        public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(context.ExitIp))
+            {
+                return new CheckItemResult
+                {
+                    Id = Id,
+                    Title = Title,
+                    Category = Category,
+                    Status = CheckStatus.Info,
+                    Summary = "未获取到出口 IP，跳过 proxycheck.io 交叉检测",
+                    Detail = ""
+                };
+            }
+
+            try
+            {
+                var url = $"https://proxycheck.io/v2/{Uri.EscapeDataString(context.ExitIp)}?vpn=3&asn=1&risk=2";
+                var json = await SharedHttp.GetStringWithRetryAsync(url, TimeSpan.FromSeconds(8), maxAttempts: 2, cancellationToken).ConfigureAwait(false);
+                var parsed = EnvParsers.ParseProxyCheckJson(json, context.ExitIp);
+                var (status, summary, detail) = EnvParsers.EvaluateProxyCheck(parsed, context.ExitIp);
+
+                return new CheckItemResult
+                {
+                    Id = Id,
+                    Title = Title,
+                    Category = Category,
+                    Status = status,
+                    Summary = summary,
+                    Detail = detail
+                };
+            }
+            catch (Exception ex)
+            {
+                return new CheckItemResult
+                {
+                    Id = Id,
+                    Title = Title,
+                    Category = Category,
+                    Status = CheckStatus.Info,
+                    Summary = "proxycheck.io 暂时不可达（不影响核心防泄露判定）",
+                    Detail = ex.Message
+                };
+            }
+        }
+    }
+
     public sealed class TimezoneAlignmentCheck : IEnvCheck
     {
         public string Id => "timezone";
