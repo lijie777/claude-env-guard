@@ -589,7 +589,8 @@ namespace ClaudeEnvGuard.Core.Parsers
             if (string.IsNullOrWhiteSpace(yamlContent))
                 return new ClashConfigAuditSummary { Found = false };
 
-            bool? dnsIpv6 = null, respectRules = null;
+            bool? globalIpv6 = null, dnsIpv6 = null, respectRules = null;
+            int globalIpv6Keys = 0, dnsIpv6Keys = 0;
             bool hasAutoSelectDns = false, hasDomesticNs = false;
             bool hasClaudeUsGroup = false, hasClaudeUsRules = false, hasClaudeUsDnsPolicy = false;
             var claudeUsNodes = new List<string>();
@@ -628,6 +629,12 @@ namespace ClaudeEnvGuard.Core.Parsers
                 if (Regex.IsMatch(raw, @"^[a-zA-Z0-9_-]+:"))
                 {
                     section = raw.Substring(0, raw.IndexOf(':')).Trim();
+                    if (section == "ipv6")
+                    {
+                        globalIpv6Keys++;
+                        if (bool.TryParse(raw.Substring(raw.IndexOf(':') + 1).Trim(), out var enabled))
+                            globalIpv6 = enabled;
+                    }
                     dnsSub = "";
                     inClaudeGroup = false;
                     inClaudeProxies = false;
@@ -644,7 +651,11 @@ namespace ClaudeEnvGuard.Core.Parsers
                         var val = kv.Substring(colon + 1).Trim();
                         dnsSub = key;
 
-                        if (key == "ipv6" && bool.TryParse(val, out var bIpv6)) dnsIpv6 = bIpv6;
+                        if (key == "ipv6")
+                        {
+                            dnsIpv6Keys++;
+                            if (bool.TryParse(val, out var bIpv6)) dnsIpv6 = bIpv6;
+                        }
                         else if (key == "respect-rules" && bool.TryParse(val, out var bResp)) respectRules = bResp;
                         else if (key == "nameserver" && val.Length > 0) unsupportedList |= !ReadInlineList(val, AddServer);
                     }
@@ -708,7 +719,8 @@ namespace ClaudeEnvGuard.Core.Parsers
             return new ClashConfigAuditSummary
             {
                 Found = true,
-                DnsIpv6 = dnsIpv6,
+                GlobalIpv6 = globalIpv6Keys == 1 ? globalIpv6 : null,
+                DnsIpv6 = dnsIpv6Keys == 1 ? dnsIpv6 : null,
                 RespectRules = respectRules,
                 HasNameserver = hasNameserver,
                 UnsupportedList = unsupportedList || (!hasClaudeUsGroup &&

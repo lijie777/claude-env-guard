@@ -14,6 +14,7 @@ namespace ClaudeEnvGuard.Core.Services
     {
         private readonly AppSettings _settings;
         private readonly IReadOnlyList<IEnvCheck> _phase1Checks;
+        private readonly ClashConfigAuditCheck _clashAudit;
         private readonly IpReputationCheck _ipReputationCheck;
         private readonly ScamalyticsCheck _scamalyticsCheck;
         private readonly ProxyCheckReputationCheck _proxyCheckReputationCheck;
@@ -27,10 +28,10 @@ namespace ClaudeEnvGuard.Core.Services
         public EnvCheckOrchestrator(AppSettings settings)
         {
             _settings = settings;
+            _clashAudit = new ClashConfigAuditCheck(settings);
             _phase1Checks = new IEnvCheck[]
             {
                 new ClashTunStrictRouteCheck(settings),
-                new ClashConfigAuditCheck(settings),
                 new WindowsSmartDnsCheck(),
                 new ProxyConsistencyCheck(),
                 new CloudflareTraceCheck(),
@@ -53,8 +54,8 @@ namespace ClaudeEnvGuard.Core.Services
 
         public IReadOnlyList<CheckItemResult> CreateInitialPlaceholders()
         {
-            var all = new List<IEnvCheck>();
-            all.AddRange(_phase1Checks);
+            var all = new List<IEnvCheck>(_phase1Checks);
+            all.Insert(1, _clashAudit);
             all.Add(_ipReputationCheck);
             all.Add(_scamalyticsCheck);
             all.Add(_proxyCheckReputationCheck);
@@ -141,7 +142,8 @@ namespace ClaudeEnvGuard.Core.Services
                 }
             }
 
-            // Phase 1: independent local + Cloudflare trace + IPv6 checks
+            // Reuse this scan's Clash settings when evaluating IPv6. Missing fields stay unknown.
+            await RunSingleAsync(_clashAudit).ConfigureAwait(false);
             await Task.WhenAll(_phase1Checks.Select(RunSingleAsync)).ConfigureAwait(false);
 
             // Phase 2: ip-api + Scamalytics + proxycheck.io + egress pool stability in parallel

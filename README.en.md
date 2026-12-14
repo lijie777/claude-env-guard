@@ -73,7 +73,7 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 | **Red-Line** | **Claude Region & Cloudflare Trace** | `GET https://claude.ai/cdn-cgi/trace` (with cold-start retry & independent `api.ipify.org` fallback) | Unsupported `loc` (`CN/HK/MO/RU/BY/KP/IR/SY/CU`) or unreachable → `FAIL`; supported region → `OK` |
 | **Red-Line** | **Anthropic API Backend & WAF Check** | Probes `https://api.anthropic.com/v1/messages` to verify JSON backend reachability, `CF-RAY`, and latency | `application/json` with no `cf-mitigated` → `OK`; `403` / `cf-mitigated` / unreachable → `FAIL` |
 | **Red-Line** | **DNS Leak & Region Consistency** | 5 concurrent random subdomain probes against `bash.ws` (with empty-result re-poll) | Any `CN` resolver → `FAIL`; 0 `CN` but resolver country differs from egress country → `WARN`; all match → `OK`, missing DNS evidence → `UNKNOWN` |
-| **Red-Line** | **IPv6 Leak Detection** | Probes `https://api6.ipify.org?format=json` (5s timeout) | Explicit network unreachable or unsupported address family → `OK`, valid IPv6 → `WARN`, timeouts and other invalid results → `UNKNOWN` |
+| **Red-Line** | **IPv6 Leak Detection** | Check Windows bindings, default routes and global unicast addresses alongside `api6.ipify.org` and the current Clash configuration. | IPv6 response → `WARN`. Explicit network unreachable or unsupported address family → `OK`. On connection failure (including EOF or timeout), local checks pass only with at least one active physical adapter, all such adapters unbound from IPv6, no IPv6 default route or global unicast address, and both `ipv6` and `dns.ipv6` explicitly false in Clash. Insufficient evidence, HTTP errors or malformed responses → `UNKNOWN`. |
 | **Red-Line** | **TUN Adapter & Clash Strict Route** | Inspects active TUN adapters (`Meta/Mihomo/Clash/Wintun`) and `tun.strict-route` in `clash-verge.yaml` | Active TUN + `strict-route: true` → `OK`; missing TUN or `strict-route: false` → `WARN` |
 | **Red-Line** | **Clash DNS & Kill-Switch Config Audit** | Audits `clash-verge.yaml` for `dns.ipv6`, `respect-rules`, `#auto-select`/domestic `nameserver`, and `Claude-US` group purity | Clean DNS & pure US+`REJECT` `Claude-US` → `OK`; missing key fields, unsupported lists or a configured group missing nodes or REJECT → `UNKNOWN` (block and inline lists supported, static name checks only); non-US/`DIRECT` inside `Claude-US` → `FAIL` |
 | **Red-Line** | **Windows Smart Multi-Homed DNS** | Reads `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | Value `1` → `OK`; unset or `0` → `WARN` |
@@ -132,7 +132,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# Run unit tests (156 offline assertions)
+# Run unit tests (181 offline assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Launch WPF GUI
@@ -235,7 +235,7 @@ claude-env-guard/
 │       ├── Styles/Theme.xaml                             # Slate Dark UI theme
 │       ├── ViewModels/                                   # Commands, item & main ViewModels
 │       └── Views/                                        # MainWindow.xaml / .cs
-└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (156 unit + live E2E)
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (181 unit + live E2E)
 ```
 
 ---
@@ -243,7 +243,7 @@ claude-env-guard/
 ## Running Tests
 
 ```powershell
-# Offline unit tests (156 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
+# Offline unit tests (181 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Live end-to-end verification (hits live network endpoints + local headless Chrome)

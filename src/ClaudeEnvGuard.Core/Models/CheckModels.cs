@@ -67,6 +67,8 @@ namespace ClaudeEnvGuard.Core.Models
         public int? ScamalyticsScore { get; set; }
         public string? ProxyCheckCountryCode { get; set; }
         public string? DnsShortSummary { get; set; }
+        public bool? ClashIpv6 { get; set; }
+        public bool? ClashDnsIpv6 { get; set; }
         public List<string> ActivePhysicalAdapters { get; } = new();
     }
 
@@ -154,6 +156,7 @@ namespace ClaudeEnvGuard.Core.Models
     public sealed class ClashConfigAuditSummary
     {
         public bool Found { get; init; }
+        public bool? GlobalIpv6 { get; init; }
         public bool? DnsIpv6 { get; init; }
         public bool? RespectRules { get; init; }
         public bool HasNameserver { get; init; }

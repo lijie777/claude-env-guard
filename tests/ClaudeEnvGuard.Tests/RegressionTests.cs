@@ -38,7 +38,7 @@ namespace ClaudeEnvGuard.Tests
         {
             var handler = new StubHandler();
             using var client = new HttpClient(handler);
-            var check = new Ipv6LeakCheck(client);
+            var check = new Ipv6LeakCheck(client, _ => Task.FromResult<WindowsIpv6State?>(null));
             var context = new EnvContext();
             foreach (var body in new[] { "invalid", "{}", @"{""ip"":""203.0.113.1""}", @"{""ip"":""::1""}" })
             {
@@ -75,6 +75,97 @@ namespace ClaudeEnvGuard.Tests
             Assert(browser.Evaluate(context, page, "test").Status == CheckStatus.Unknown, "A partial browser page cannot pass");
             page.WebRtcPublicIps.Add("203.0.113.10");
             Assert(browser.Evaluate(context, page, "test").Status == CheckStatus.Fail, "A known WebRTC mismatch overrides missing DNS");
+        }
+
+        private static async Task TestIpv6EvidenceAsync()
+        {
+            const string yaml = "ipv6: false # global\ndns:\n  ipv6: false\n  respect-rules: true\n  nameserver: [1.1.1.1]\n";
+            var audit = EnvParsers.AuditClashConfig(yaml);
+            Assert(audit.GlobalIpv6 == false && audit.DnsIpv6 == false, "Clash global and DNS IPv6 are read separately");
+            Assert(EnvParsers.AuditClashConfig(yaml + "ipv6: true\n").GlobalIpv6 == null &&
+                EnvParsers.AuditClashConfig("dns:\n  ipv6: false").GlobalIpv6 == null,
+                "Duplicate or absent global IPv6 keys are inconclusive");
+            Assert(EnvParsers.AuditClashConfig("ipv6: false\ndns:\n  ipv6: false\n  ipv6: true").DnsIpv6 == null,
+                "Conflicting DNS IPv6 keys are inconclusive");
+            Assert(WindowsIpv6State.Parse("1,0,0,0\r\n")?.Disabled == true && WindowsIpv6State.Parse("2,1,0,0")?.Disabled == false,
+                "All active physical IPv6 bindings must be disabled");
+            Assert(WindowsIpv6State.Parse("1,0,0") == null && WindowsIpv6State.Parse("1,2,0,0") == null &&
+                WindowsIpv6State.Parse("1,0,0,-1") == null, "Invalid Windows IPv6 counters cannot prove local state");
+
+            var handler = new StubHandler { Error = new HttpRequestException("transport", new IOException("Received an unexpected EOF or 0 bytes from the transport stream. PRIVATE_MARKER")) };
+            using var client = new HttpClient(handler);
+            var ctx = new EnvContext { ClashIpv6 = audit.GlobalIpv6, ClashDnsIpv6 = audit.DnsIpv6 };
+            ctx.ActivePhysicalAdapters.Add("test");
+            WindowsIpv6State? state = new WindowsIpv6State(1, 0, 0, 0);
+            var check = new Ipv6LeakCheck(client, _ => Task.FromResult<WindowsIpv6State?>(state));
+            Task<CheckItemResult> Probe() => check.RunAsync(ctx, CancellationToken.None);
+            var eof = await Probe();
+            Assert(eof.Status == CheckStatus.Ok && !CheckItemResult.IsUnresolved(eof.Category, eof.Status)
+                && eof.Summary.Contains("本机") && eof.FixAction == FixActionType.None, "Local IPv6 disabled plus EOF passes without a repair action");
+            Assert(HasEvidence(eof) && eof.Detail.Contains("EOF") && eof.Detail.Contains("HttpRequestException")
+                && eof.Detail.Contains("IOException") && !eof.Detail.Contains("PRIVATE_MARKER") &&
+                eof.Detail.Contains("dns.ipv6=false") && eof.Detail.Contains("默认路由=0"), "IPv6 evidence preserves sanitized exception chain and local facts");
+
+            var placeholders = new EnvCheckOrchestrator(new AppSettings()).CreateInitialPlaceholders();
+            var vm = new MainViewModel(async (update, ct) =>
+            {
+                foreach (var item in placeholders.Where(x => x.Status == CheckStatus.Pending))
+                    update(item.Id == check.Id ? await check.RunAsync(ctx, ct) :
+                        new CheckItemResult { Id = item.Id, Status = CheckStatus.Ok });
+                return ctx;
+            }, null, null);
+            await vm.RunQuickAsync();
+            Assert(vm.LaunchClaudeCliCommand.CanExecute(null) && vm.LaunchClaudeWebCommand.CanExecute(null),
+                "Verified local IPv6 shutdown with EOF permits both launch commands");
+            state = new WindowsIpv6State(1, 0, 1, 0);
+            await vm.RunQuickAsync();
+            Assert(!vm.LaunchClaudeCliCommand.CanExecute(null) && !vm.LaunchClaudeWebCommand.CanExecute(null),
+                "A new IPv6 default route prevents stale launch approval");
+            vm.Cleanup();
+
+            foreach (var incomplete in new WindowsIpv6State?[] { null, new(0, 0, 0, 0), new(2, 1, 0, 0), new(1, 0, 1, 0), new(1, 0, 0, 1) })
+            {
+                state = incomplete;
+                Assert((await Probe()).Status == CheckStatus.Unknown, $"EOF cannot override incomplete or conflicting Windows IPv6 state {state}");
+            }
+            state = new WindowsIpv6State(1, 0, 0, 0);
+            foreach (var value in new bool?[] { null, true })
+            {
+                ctx.ClashIpv6 = value;
+                ctx.ClashDnsIpv6 = false;
+                Assert((await Probe()).Status == CheckStatus.Unknown, "Global Clash IPv6 must be explicitly disabled");
+                ctx.ClashIpv6 = false;
+                ctx.ClashDnsIpv6 = value;
+                Assert((await Probe()).Status == CheckStatus.Unknown, "Clash DNS IPv6 must be explicitly disabled");
+            }
+            ctx.ClashDnsIpv6 = false;
+            handler.Error = new TaskCanceledException();
+            Assert((await Probe()).Status == CheckStatus.Ok, "IPv6 timeout with independently verified local shutdown");
+            handler.Error = new HttpRequestException("unavailable", null, HttpStatusCode.ServiceUnavailable);
+            var httpFailure = await Probe();
+            Assert(httpFailure.Status == CheckStatus.Unknown && httpFailure.Detail.Contains("HTTP 503"),
+                "HTTP service errors are not IPv6 connection failures");
+            handler.Error = null;
+            handler.Body = "not JSON";
+            Assert((await Probe()).Status == CheckStatus.Unknown, "Invalid IPv6 response cannot be interpreted as failed connectivity");
+            handler.Body = @"{""ip"":""2001:db8::2""}";
+            var reached = await Probe();
+            Assert(reached.Status == CheckStatus.Warn && reached.FixAction == FixActionType.None,
+                "An observed IPv6 egress wins over disabled settings without offering a redundant repair");
+            state = new WindowsIpv6State(1, 1, 1, 1);
+            Assert((await Probe()).FixAction == FixActionType.DisableIpv6, "An enabled IPv6 adapter retains the repair action");
+
+            var file = Path.GetTempFileName();
+            var auditCheck = new ClashConfigAuditCheck(new AppSettings { ClashConfigPath = file });
+            try
+            {
+                File.WriteAllText(file, yaml);
+                await auditCheck.RunAsync(ctx, CancellationToken.None);
+                Assert(ctx.ClashIpv6 == false && ctx.ClashDnsIpv6 == false, "Clash audit supplies both IPv6 switches");
+            }
+            finally { File.Delete(file); }
+            await auditCheck.RunAsync(ctx, CancellationToken.None);
+            Assert(ctx.ClashIpv6 == null && ctx.ClashDnsIpv6 == null, "Missing Clash file clears previous IPv6 evidence");
         }
 
         private static async Task TestLaunchGateAsync()
@@ -240,6 +331,7 @@ function Disable-TestBinding { param($InputObject,$Confirm)
         private static async Task RunRegressionTestsAsync()
         {
             await TestProbeFailuresAsync();
+            await TestIpv6EvidenceAsync();
             await TestLaunchGateAsync();
             await TestOptionalUdpAsync();
             TestFixVerification();

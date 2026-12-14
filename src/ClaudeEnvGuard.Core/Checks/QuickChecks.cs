@@ -416,9 +416,17 @@ namespace ClaudeEnvGuard.Core.Checks
 
     public sealed class Ipv6LeakCheck : IEnvCheck
     {
-        private const string Source = "GET https://api6.ipify.org（IPv6 探测，5 秒超时）";
+        private const string Source = "Windows 活跃物理网卡绑定、IPv6 路由及地址 / Clash 配置文件 / GET https://api6.ipify.org（5 秒超时）";
         private readonly HttpClient _client;
-        public Ipv6LeakCheck(HttpClient? client = null) => _client = client ?? SharedHttp.Client;
+        private readonly Func<CancellationToken, Task<WindowsIpv6State?>> _readWindows;
+
+        public Ipv6LeakCheck(HttpClient? client = null) : this(client ?? SharedHttp.Client, WindowsIpv6State.ReadAsync) { }
+
+        internal Ipv6LeakCheck(HttpClient client, Func<CancellationToken, Task<WindowsIpv6State?>> readWindows)
+        {
+            _client = client;
+            _readWindows = readWindows;
+        }
 
         public string Id => "ipv6_leak";
         public string Title => "IPv6 泄露检测";
@@ -426,60 +434,99 @@ namespace ClaudeEnvGuard.Core.Checks
 
         public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            var localTask = _readWindows(cancellationToken);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            IPAddress? address = null;
+            string observation;
+            bool transportFailure = false, unreachable = false;
             try
             {
                 var json = await _client.GetStringAsync("https://api6.ipify.org?format=json", cts.Token).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(json);
-                if (!doc.RootElement.TryGetProperty("ip", out var el) || !IPAddress.TryParse(el.GetString(), out var ip6)
+                if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("ip", out var el)
+                    || el.ValueKind != JsonValueKind.String || !IPAddress.TryParse(el.GetString(), out var ip6)
                     || ip6.AddressFamily != AddressFamily.InterNetworkV6 || ip6.IsIPv4MappedToIPv6
-                    || (ip6.GetAddressBytes()[0] & 0xfe) == 0xfc || ip6.IsIPv6LinkLocal || ip6.IsIPv6Multicast || IPAddress.IsLoopback(ip6) || ip6.Equals(IPAddress.IPv6Any))
+                    || (ip6.GetAddressBytes()[0] & 0xfe) == 0xfc || ip6.IsIPv6LinkLocal || ip6.IsIPv6Multicast
+                    || IPAddress.IsLoopback(ip6) || ip6.Equals(IPAddress.IPv6Any))
                     throw new JsonException("Invalid IPv6 address");
 
-                string adapters;
-                lock (context.ActivePhysicalAdapters)
-                {
-                    adapters = string.Join(",", context.ActivePhysicalAdapters.Where(name => !name.Contains(',')));
-                }
-
-                return new CheckItemResult
-                {
-                    Id = Id,
-                    Title = Title,
-                    Category = Category,
-                    Status = CheckStatus.Warn,
-                    Summary = $"检测到公网 IPv6 出口：{ip6}（需确认未走本地宽带泄露）",
-                    Detail = EnvParsers.FormatEvidence(
-                        Source, $"IPv6 探测返回 {ip6}",
-                        "探测服务返回 IPv6 地址，仅凭地址无法区分本机直连和代理出口，请核对。"),
-                    FixAction = adapters.Length > 0 ? FixActionType.DisableIpv6 : FixActionType.None,
-                    FixLabel = "关闭物理网卡 IPv6",
-                    FixPayload = adapters
-                };
+                address = ip6;
+                observation = $"返回 IPv6 {ip6}";
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch (HttpRequestException ex) when (ex.InnerException is SocketException socket &&
-                (socket.SocketErrorCode == SocketError.NetworkUnreachable || socket.SocketErrorCode == SocketError.AddressFamilyNotSupported))
+            catch (OperationCanceledException)
             {
-                return new CheckItemResult
-                {
-                    Id = Id, Title = Title, Category = Category, Status = CheckStatus.Ok,
-                    Summary = "当前探测未发现可达的 IPv6 路由",
-                    Detail = EnvParsers.FormatEvidence(Source, socket.SocketErrorCode.ToString(), "系统明确报告探测网络不可达或不支持此地址族。")
-                };
+                transportFailure = true;
+                observation = "探测超时";
             }
-            catch (Exception ex)
+            catch (HttpRequestException ex)
             {
-                var reason = ex is OperationCanceledException ? "探测超时" :
-                    ex is JsonException || ex is InvalidOperationException ? "响应缺少有效 IPv6 地址" : ex.GetType().Name;
-                return new CheckItemResult
-                {
-                    Id = Id, Title = Title, Category = Category, Status = CheckStatus.Unknown,
-                    Summary = $"IPv6 无法确认（{reason}）",
-                    Detail = EnvParsers.FormatEvidence(Source, reason, "探测失败，无法据此判断是否存在 IPv6 泄露。")
-                };
+                transportFailure = !ex.StatusCode.HasValue;
+                unreachable = ex.InnerException is SocketException socket &&
+                    (socket.SocketErrorCode == SocketError.NetworkUnreachable || socket.SocketErrorCode == SocketError.AddressFamilyNotSupported);
+                observation = DescribeFailure(ex);
             }
+            catch (JsonException)
+            {
+                observation = "响应缺少有效 IPv6 地址";
+            }
+
+            var local = await localTask.ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            static string Flag(bool? value) => value switch { true => "true", false => "false", _ => "未知" };
+            var windows = local == null ? "Windows 状态读取失败或超时" :
+                $"活跃物理网卡={local.Active}，启用 IPv6 绑定={local.Enabled}，IPv6 默认路由={local.DefaultRoutes}，全局单播地址={local.GlobalAddresses}";
+            var observed = $"{windows}\nClash 配置：ipv6={Flag(context.ClashIpv6)}，dns.ipv6={Flag(context.ClashDnsIpv6)}\n外部探针：{observation}";
+
+            CheckItemResult Result(CheckStatus status, string summary, string basis, string? adapters = null) => new()
+            {
+                Id = Id, Title = Title, Category = Category, Status = status, Summary = summary,
+                Detail = EnvParsers.FormatEvidence(Source, observed, basis),
+                FixAction = string.IsNullOrEmpty(adapters) ? FixActionType.None : FixActionType.DisableIpv6,
+                FixLabel = string.IsNullOrEmpty(adapters) ? "" : "关闭物理网卡 IPv6",
+                FixPayload = adapters
+            };
+
+            if (address != null)
+            {
+                string? adapters = null;
+                if (local?.Enabled > 0)
+                {
+                    lock (context.ActivePhysicalAdapters)
+                        adapters = string.Join(",", context.ActivePhysicalAdapters.Where(name => !name.Contains(',')));
+                }
+                return Result(CheckStatus.Warn, $"外部探针检测到 IPv6 出口：{address}",
+                    "探针实际返回 IPv6 地址，仅凭地址无法区分本机直连和代理出口，请核对。", adapters);
+            }
+
+            if (transportFailure && local?.Disabled == true && context.ClashIpv6 == false && context.ClashDnsIpv6 == false)
+                return Result(CheckStatus.Ok, "本机活跃物理网卡 IPv6 已禁用，无 IPv6 默认路由（外部探针未连通）",
+                    "活跃物理网卡均已关闭 IPv6，无 IPv6 默认路由和全局单播地址，Clash 两项 IPv6 配置均关闭。本项依据本机状态通过，未验证代理端的 IPv6 能力。");
+
+            if (unreachable)
+                return Result(CheckStatus.Ok, "当前探测未发现可达的 IPv6 路由",
+                    "系统明确报告探测网络不可达或不支持此地址族。");
+
+            return Result(CheckStatus.Unknown, $"IPv6 无法确认（{observation}）",
+                transportFailure ? "探针连接失败，本机及 Clash 证据不足以确认 IPv6 已关闭。" : "外部响应异常，不能据此推断 IPv6 路由不可达。");
+        }
+
+        private static string DescribeFailure(HttpRequestException error)
+        {
+            // Preserve failure categories, never raw exception messages or endpoint credentials.
+            var parts = new List<string>();
+            for (Exception? ex = error; ex != null; ex = ex.InnerException)
+            {
+                var label = ex.GetType().Name;
+                if (ex is SocketException socket) label += $" ({socket.SocketErrorCode})";
+                else if (ex is IOException && ex.Message.Contains("EOF", StringComparison.OrdinalIgnoreCase)) label += " (EOF)";
+                parts.Add(label);
+            }
+            if (error.StatusCode.HasValue) parts.Add($"HTTP {(int)error.StatusCode.Value}");
+            return string.Join(" → ", parts);
         }
     }
 
@@ -1487,6 +1534,7 @@ namespace ClaudeEnvGuard.Core.Checks
 
         public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
+            context.ClashIpv6 = context.ClashDnsIpv6 = null;
             if (!File.Exists(_settings.ClashConfigPath))
             {
                 return Task.FromResult(new CheckItemResult
@@ -1519,6 +1567,8 @@ namespace ClaudeEnvGuard.Core.Checks
             }
 
             var audit = EnvParsers.AuditClashConfig(yaml);
+            context.ClashIpv6 = audit.GlobalIpv6;
+            context.ClashDnsIpv6 = audit.DnsIpv6;
             var fails = new List<string>();
             var warns = new List<string>();
 

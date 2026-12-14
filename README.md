@@ -73,7 +73,7 @@
 | **红线防泄露** | **Claude 接入地区与 Cloudflare 状态** | 请求 `https://claude.ai/cdn-cgi/trace` 解析 `ip`、`loc`、`colo` | `loc` 属于不支持地区（`CN/HK/MO/RU/BY/KP/IR/SY/CU`）或不可达 → `高风险`；受支持地区直通 → `通过` |
 | **红线防泄露** | **Anthropic API 后端直达与 WAF 拦截检测** | 探测 `https://api.anthropic.com/v1/messages` 验证穿透 Cloudflare 直达 JSON 后端 + `CF-RAY` 与延迟 | 返回 `application/json` 且无 `cf-mitigated` → `通过`；`403` / `cf-mitigated` / 不可达 → `高风险` |
 | **红线防泄露** | **DNS 泄露与跨区脱节检测** | 并发向 `bash.ws` 发送 5 组随机域名探测并读取权威 DNS 记录 | 检出任意中国 DNS → `高风险`；0 中国 DNS 但 DNS 国家与出口 IP 国家不一致 → `提示`；0 中国 DNS 且全部同国 → `通过`，无记录或关键字段不足 → `未确认` |
-| **红线防泄露** | **IPv6 泄露检测** | 探测 `https://api6.ipify.org?format=json`（5s 超时） | 系统明确报告网络不可达或不支持地址族 → `通过`，有效 IPv6 → `提示`，超时、其他请求异常或无效响应 → `未确认` |
+| **红线防泄露** | **IPv6 泄露检测** | 并行检查 Windows IPv6 绑定、默认路由、全局单播地址和 `api6.ipify.org`，结合本轮 Clash 配置 | 外部返回 IPv6 → `提示`。系统明确报告网络不可达或不支持地址族 → `通过`。遇到 EOF、超时等连接失败，仅在有活跃物理网卡且全部禁用 IPv6、无 IPv6 默认路由和全局单播地址、Clash 的 `ipv6` 与 `dns.ipv6` 均为 `false` 时按本机状态通过。证据不足、HTTP 错误或无效响应 → `未确认`。 |
 | **红线防泄露** | **TUN 虚拟网卡与 Clash 严格路由** | 检查活跃 TUN 网卡（`Meta/Mihomo/Clash/Wintun`）与 `clash-verge.yaml` 中的 `tun.strict-route` | TUN 活跃且 `strict-route: true` → `通过`；未开严格路由或未检测到 TUN → `提示` |
 | **红线防泄露** | **Clash DNS 与硬熔断配置深度审计** | 解析 `clash-verge.yaml` 校验 `dns.ipv6`、`respect-rules`、`nameserver` 防 `#自动选择`/国内 DNS 误配，以及 `Claude-US` 熔断组纯净度 | 配置合规且 `Claude-US` 仅含美国节点与 `REJECT` → `通过`；关键字段缺失、列表无法识别或已配置的组缺少节点或 REJECT → `未确认`（支持分行和单行列表，节点地区只按名称检查）；`Claude-US` 混入非美/`DIRECT` → `高风险` |
 | **红线防泄露** | **Windows 多宿主 DNS 防并发策略** | 读取 `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | 值为 `1` → `通过`；未配置或为 `0` → `提示` |
@@ -132,7 +132,7 @@
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# 运行单元测试（156 项断言）
+# 运行单元测试（181 项断言）
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # 直接启动 GUI
@@ -239,6 +239,7 @@ claude-env-guard/
 │   │   │   └── EnvParsers.cs                             # 纯函数解析与判定引擎（含 RFC 5389 STUN 解码）
 │   │   ├── Checks/
 │   │   │   ├── IEnvCheck.cs                              # 统一检查器接口
+│   │   │   ├── WindowsIpv6State.cs                       # 只读核对 Windows IPv6 绑定、路由与地址
 │   │   │   ├── QuickChecks.cs                            # 18 项快速体检与按需 UDP 诊断
 │   │   │   └── DeepWebRtcCheck.cs                        # 原生 CDP 无头浏览器深度检测
 │   │   ├── Fixes/
@@ -257,7 +258,7 @@ claude-env-guard/
 │       └── Views/
 │           └── MainWindow.xaml / MainWindow.xaml.cs      # 主窗口界面
 └── tests/
-    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（156 项离线单测 + 实机烟雾测）
+    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（181 项离线单测 + 实机烟雾测）
         └── Program.cs
 ```
 
@@ -265,7 +266,7 @@ claude-env-guard/
 
 ## 运行测试
 
-### 1. 离线单元测试（156 项断言，秒级完成）
+### 1. 离线单元测试（181 项断言，秒级完成）
 
 覆盖 Cloudflare Trace 解析、不支持地区判定、Anthropic API WAF 响应判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`proxycheck.io` 多源代理/VPN 与共享设备估算、三库 GeoIP 广播 IP 分歧判定、本机出口历史漂移与读写、多连接出口锁定与同 `/32` IPv6 池识别、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释/`strict-route` 与 `Claude-US` 硬熔断审计、Chrome DoH/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、`CheckItemViewModel.CanFix` 通知回归、配置加载与报告生成。另包含缺失数据、脱敏、启动门控和修复结果校验的回归测试。网卡测试在本机 Windows PowerShell 中使用模拟命令，无需提权，不修改真实网卡。
 
