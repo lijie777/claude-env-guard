@@ -14,7 +14,7 @@
 
 **Windows 原生 Claude 使用环境自检与一键修复工具（C# / WPF · 零外部依赖 · 轻量单文件仅 ~400 KB / 另提供免运行库自包含版）**
 
-> 每次开始 Claude 网页版或 Claude Code CLI 任务前，双击运行约 10 秒，一眼确认出口地区、DNS 泄露、IPv6 泄露、IP 欺诈分、多源代理/VPN 与共享设备估算、时区一致性、Chrome 与 CLI 配置全部达标后，直接一键启动 Claude。
+> 启动自动执行 15 项本地和第三方体检。仅在点击官方检测时请求 Claude 官方服务。另有 WebRTC 和 UDP 两项可选诊断。
 
 <p align="center">
   <img src="docs/assets/screenshot-main.png" alt="ClaudeEnvGuard 主界面截图" width="840" />
@@ -55,41 +55,46 @@
 ## 核心特性
 
 - **极简原生单文件**：基于 `.NET 5.0-windows` WPF 构建，**零第三方 NuGet 依赖**，内嵌 7 档分辨率专属护盾图标；提供仅 **~400 KB** 的极小轻量版与免安装运行库的完全自包含单文件版，启动极快。
-- **两档体检体验**：
-  - **启动自动快速体检（并发执行，约 5～14 秒）**：18 项系统与网络指标并行探测，完成一项立刻刷新卡片。
+- **三组检测**
+  - **启动自动快速体检（并发执行，约 5～14 秒）**：15 项系统与网络指标并行探测，完成一项立刻刷新卡片。
+  - **Claude 官方检测（3 项）**：快速体检完成后，点击右上角「Claude 官方检测」或官方分组右侧「运行官方检测」。两个按钮执行同一组检测。
   - **按需 WebRTC 深度检测（约 10～12 秒）**：直接驱动本机已安装的 Chrome / Edge 无头实例（原生 `ClientWebSocket` CDP 协议，无需 Playwright 或 Electron），一次实测 `https://ipleak.net` 的真实 WebRTC mDNS/公网 IP、浏览器端 DNS 列表、浏览器 IPv6 探针与真实 `Intl` 时区/语言，结束后通过 `Browser.close` 自动零残留清理。
 - **白名单可逆一键修复**：默认以**普通权限**启动（不弹烦人的 UAC 窗口）；仅点击需要管理员权限的修复按钮时按需触发单次 UAC 提权，所有修复项均经过系统白名单校验且完全可逆。
-- **红线门控启动**：快速体检完成、没有高风险项且红线检测均有结论时，可以启动网页版或 CLI。快速体检、WebRTC 深度检测或修复期间暂停启动和复制报告。UDP 诊断不影响启动或体检结论。普通提示、参考信息和未主动执行的 WebRTC 检测不阻断启动。如果已执行的深度检测失败或未确认，快速体检不能解除该限制，需要重新执行深度检测。
+- **启动规则**：快速体检完成且无阻断项时，官方检测和 WebRTC 可跳过。已执行的官方检测或 WebRTC 若有高风险或未确认项，须手动复测对应组。快速复测会清除上轮样本，保留未解除的阻断。UDP 始终不参与启动门控。
+- **凭据隔离**：检测用 HTTP 客户端禁用 Cookie 和自动重定向。浏览器与 IPv6 探测子进程只继承指定的系统变量。CLI 配置在本机解析，仅保留端点的协议、主机、端口和代理变量名。检测不调用 Claude 登录命令。手动打开网页或启动 CLI 时仍使用原有账号环境。
 - **检测详情与报告**：20 项检查分别展示【数据来源】【实测数据】【判定依据】，跳过或失败时说明原因。报告隐藏代理凭据、URL 查询参数、用户目录和内网检查中的域名与地址。仍包含公网出口 IP、地区和 DNS 等诊断信息，分享前请检查。
 
 ---
 
 ## 检测项与判定标准
 
-### 1. 快速体检（启动自动运行，18 项）
+### 1. 快速体检（启动自动运行，15 项）
+
+第三方出口由 `api.ipify.org` 提供，失败后尝试 `api64.ipify.org`，均失败时不会改查 Claude。第三方结果不能代表 Claude 网页或 API 看到的 IP。新版使用 `ipify-history.json` 单独记录，原 `egress-history.json` 保留。
 
 | 分组 | 检查项 | 检测原理 | 判定标准 |
 | :--- | :--- | :--- | :--- |
-| **红线防泄露** | **Claude 接入地区与 Cloudflare 状态** | 请求 `https://claude.ai/cdn-cgi/trace` 解析 `ip`、`loc`、`colo` | `loc` 属于不支持地区（`CN/HK/MO/RU/BY/KP/IR/SY/CU`）或不可达 → `高风险`；受支持地区直通 → `通过` |
-| **红线防泄露** | **Anthropic API 后端直达与 WAF 拦截检测** | 探测 `https://api.anthropic.com/v1/messages` 验证穿透 Cloudflare 直达 JSON 后端 + `CF-RAY` 与延迟 | 返回 `application/json` 且无 `cf-mitigated` → `通过`；`403` / `cf-mitigated` / 不可达 → `高风险` |
 | **红线防泄露** | **DNS 泄露与跨区脱节检测** | 并发向 `bash.ws` 发送 5 组随机域名探测并读取权威 DNS 记录 | 检出任意中国 DNS → `高风险`；0 中国 DNS 但 DNS 国家与出口 IP 国家不一致 → `提示`；0 中国 DNS 且全部同国 → `通过`，无记录或关键字段不足 → `未确认` |
 | **红线防泄露** | **IPv6 泄露检测** | 并行检查 Windows IPv6 绑定、默认路由、全局单播地址和 `api6.ipify.org`，结合本轮 Clash 配置 | 外部返回 IPv6 → `提示`。系统明确报告网络不可达或不支持地址族 → `通过`。遇到 EOF、超时等连接失败，仅在有活跃物理网卡且全部禁用 IPv6、无 IPv6 默认路由和全局单播地址、Clash 的 `ipv6` 与 `dns.ipv6` 均为 `false` 时按本机状态通过。证据不足、HTTP 错误或无效响应 → `未确认`。 |
 | **红线防泄露** | **TUN 虚拟网卡与 Clash 严格路由** | 检查活跃 TUN 网卡（`Meta/Mihomo/Clash/Wintun`）与 `clash-verge.yaml` 中的 `tun.strict-route` | TUN 活跃且 `strict-route: true` → `通过`；未开严格路由或未检测到 TUN → `提示` |
 | **红线防泄露** | **Clash DNS 与硬熔断配置深度审计** | 解析 `clash-verge.yaml` 校验 `dns.ipv6`、`respect-rules`、`nameserver` 防 `#自动选择`/国内 DNS 误配，以及 `Claude-US` 熔断组纯净度 | 配置合规且 `Claude-US` 仅含美国节点与 `REJECT` → `通过`；关键字段缺失、列表无法识别或已配置的组缺少节点或 REJECT → `未确认`（支持分行和单行列表，节点地区只按名称检查）；`Claude-US` 混入非美/`DIRECT` → `高风险` |
 | **红线防泄露** | **Windows 多宿主 DNS 防并发策略** | 读取 `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | 值为 `1` → `通过`；未配置或为 `0` → `提示` |
-| **IP 与环境** | **IP 归属、类型与 Proxy 标记** | 查询 `ip-api.com` 获取国家/城市、ASN、`hosting`/`mobile`/`proxy` 标记（双栈 IPv6 节点自动复查 `ExitIpv4` 防洗白） | `proxy=true` → `高风险`；`hosting=true` → `信息`（提示机房属性）；住宅/移动 → `通过` |
+| **IP 与环境** | **IP 归属、类型与 Proxy 标记** | 查询 `ip-api.com` 获取国家/城市、ASN、`hosting`/`mobile`/`proxy` 标记（使用第三方检测出口） | `proxy=true` → `高风险`；`hosting=true` → `信息`（提示机房属性）；住宅/移动 → `通过` |
 | **IP 与环境** | **Scamalytics IP 欺诈分** | 请求 `https://scamalytics.com/ip/{ip}` 提取 `Fraud Score` | `<= 25` → `通过`；`26~60` → `提示`；`> 60` → `高风险`；限流/超时 → `信息` |
 | **IP 与环境** | **多源代理/VPN 标记与共享设备估算（proxycheck.io）** | 调用免 Key `proxycheck.io` v2（`vpn=3&asn=1&risk=2`）交叉核验 `VPN`/`Proxy` 标记、风险分与 `devices` 估算设备数 | `VPN=是`/`Proxy=是` 或风险分 `>= 67` → `高风险`；单 IP 估算设备 `>= 20` 或风险分 `50~66` → `提示`；其余字段齐全 → `通过`，数据不足、限额或超时 → `信息`（遥测估算值不等于机场实时在线人数） |
-| **IP 与环境** | **多库 GeoIP 归属地一致性（防广播/假地区 IP）** | 零额外请求交叉比对 `Cloudflare loc`、`ip-api countryCode`、`proxycheck.io isocode` 三库国家码 | 任一来源命中不支持地区优先判为 `高风险`。仅比对同一 IP 的国家码，一致 → `通过`，分歧 → `提示`，来源不足 → `信息` |
-| **IP 与环境** | **出口 IP 历史漂移监测（本机记录）** | 对比本机 `%LOCALAPPDATA%\ClaudeEnvGuard\egress-history.json` 上次基准出口 IP/国家 | 未变 → `通过`；同国换 IP 或同 `/32` IPv6 池变动 → `信息`；24 小时内跨国漂移 → `提示` |
-| **IP 与环境** | **多连接出口锁定检测（防多 IP 轮询池）** | 关闭连接复用（`Connection: close`）对 `claude.ai/cdn-cgi/trace` 建立 3 次独立连接核验出口 IP | 3 次锁定同一 IP → `通过`；同 `/32` 服务端 IPv6 池轮换 → `提示`；多 IPv4/跨网段轮询出口 → `高风险` |
+| **IP 与环境** | **多库 GeoIP 归属地一致性（防广播/假地区 IP）** | 比对 `ip-api countryCode` 与 `proxycheck.io isocode` 两库国家码 | 任一来源命中不支持地区优先判为 `高风险`。仅比对同一 IP 的国家码，一致 → `通过`，分歧 → `提示`，来源不足 → `信息` |
+| **IP 与环境** | **出口 IP 历史漂移监测（本机记录）** | 对比本机 `%LOCALAPPDATA%\ClaudeEnvGuard\ipify-history.json` 上次基准出口 IP/国家 | 未变 → `通过`；同国换 IP 或同 `/32` IPv6 池变动 → `信息`；24 小时内跨国漂移 → `提示` |
 | **IP 与环境** | **系统时区与节点一致性** | 对比本机当前 UTC 偏移（含夏令时）与节点 `offset` | 差值 `0` 小时 → `通过`；非 `0` → `提示`（显示相差小时数，支持一键同步） |
 | **IP 与环境** | **多端出口一致性** | 检查 `HKCU\...\Internet Settings\ProxyEnable` 与 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` | 均关闭/未设置 → `通过`；存在系统代理开关或代理环境变量 → `提示` |
 | **IP 与环境** | **Chrome 安全 DNS、语言、定位与代理配置** | 只读解析 Chrome `Local State`（`dns_over_https`）与 `Default\Preferences`（`intl.accept_languages`、`profile.content_settings.exceptions.geolocation`、`proxy`） | 无国内 DoH、无代理覆盖、首选语言为英文（如 `en-US`）且未对 `claude.ai`/`anthropic.com` 开启定位授权 → `通过`；任一项异常 → `提示` |
-| **IP 与环境** | **Claude Code CLI 配置洁净度** | 只读检查环境变量与 `~/.claude/settings.json` 中的 `ANTHROPIC_BASE_URL` 与代理设置（不读取任何密钥/Token） | 未发现第三方中转 `ANTHROPIC_BASE_URL` 或冲突代理 → `通过`；指向非 `api.anthropic.com` 或含冲突代理 → `提示` |
+| **IP 与环境** | **Claude Code CLI 配置洁净度** | 只读检查环境变量与 `~/.claude/settings.json` 中的 `ANTHROPIC_BASE_URL` 与代理设置（不提取密钥或 Token 字段） | 未发现第三方中转 `ANTHROPIC_BASE_URL` 或冲突代理 → `通过`；指向非 `api.anthropic.com` 或含冲突代理 → `提示` |
 | **本地兼容** | **公司内网域名兼容检查** | 对 `appsettings.json` 中的 `InternalHost` 做 4 秒超时 DNS 解析 | 解析到 RFC1918 私网 IP（`10.*`/`172.16-31.*`/`192.168.*`）→ `通过`；未配置则跳过 |
 
-### 2. 按需深度检测
+### 2. Claude 官方检测（手动执行，3 项）
+
+一次点击发起 4 个 GET 请求。对 `claude.ai/cdn-cgi/trace` 进行 3 次独立采样，首个有效样本用于展示 Claude 网页出口，全部样本用于核对地区和多连接稳定性。样本不足时提示复测，已发现的高风险优先。另用 1 次未认证的 `api.anthropic.com/v1/messages` 请求检查 API 连通性，不发送对话、不判断账号状态，也不能推断 API 出口 IP。
+
+### 3. 可选深度诊断（2 项）
 
 | 分组 | 检查项 | 检测原理 | 判定标准 |
 | :--- | :--- | :--- | :--- |
@@ -132,7 +137,7 @@
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# 运行单元测试（181 项断言）
+# 运行单元测试（209 项断言）
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # 直接启动 GUI
@@ -240,7 +245,9 @@ claude-env-guard/
 │   │   ├── Checks/
 │   │   │   ├── IEnvCheck.cs                              # 统一检查器接口
 │   │   │   ├── WindowsIpv6State.cs                       # 只读核对 Windows IPv6 绑定、路由与地址
-│   │   │   ├── QuickChecks.cs                            # 18 项快速体检与按需 UDP 诊断
+│   │   │   ├── OfficialChecks.cs                         # 官方手动检测
+│   │   │   ├── ProbeIsolation.cs                         # 检测子进程环境与调试地址限制
+│   │   │   ├── QuickChecks.cs                            # 15 项快速体检与按需 UDP 诊断
 │   │   │   └── DeepWebRtcCheck.cs                        # 原生 CDP 无头浏览器深度检测
 │   │   ├── Fixes/
 │   │   │   └── FixExecutor.cs                            # 白名单可逆一键修复、提权与 Claude 启动器
@@ -258,7 +265,7 @@ claude-env-guard/
 │       └── Views/
 │           └── MainWindow.xaml / MainWindow.xaml.cs      # 主窗口界面
 └── tests/
-    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（181 项离线单测 + 实机烟雾测）
+    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（209 项离线单测 + 实机烟雾测）
         └── Program.cs
 ```
 
@@ -266,9 +273,9 @@ claude-env-guard/
 
 ## 运行测试
 
-### 1. 离线单元测试（181 项断言，秒级完成）
+### 1. 离线单元测试（209 项断言，秒级完成）
 
-覆盖 Cloudflare Trace 解析、不支持地区判定、Anthropic API WAF 响应判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`proxycheck.io` 多源代理/VPN 与共享设备估算、三库 GeoIP 广播 IP 分歧判定、本机出口历史漂移与读写、多连接出口锁定与同 `/32` IPv6 池识别、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释/`strict-route` 与 `Claude-US` 硬熔断审计、Chrome DoH/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、`CheckItemViewModel.CanFix` 通知回归、配置加载与报告生成。另包含缺失数据、脱敏、启动门控和修复结果校验的回归测试。网卡测试在本机 Windows PowerShell 中使用模拟命令，无需提权，不修改真实网卡。
+覆盖 Cloudflare Trace 解析、不支持地区判定、Anthropic API WAF 响应判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`proxycheck.io` 多源代理/VPN 与共享设备估算、第三方 GeoIP 差异与官方检测隔离、本机出口历史漂移与读写、多连接出口锁定与同 `/32` IPv6 池识别、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释/`strict-route` 与 `Claude-US` 硬熔断审计、Chrome DoH/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、`CheckItemViewModel.CanFix` 通知回归、配置加载与报告生成。另包含缺失数据、脱敏、启动门控和修复结果校验的回归测试。网卡测试在本机 Windows PowerShell 中使用模拟命令，无需提权，不修改真实网卡。
 
 ```powershell
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
@@ -285,7 +292,7 @@ dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj -- -
 ## 常见问题（FAQ）
 
 **Q1：每次切换代理节点时，程序会自动弹出检测吗？**
-不会。本工具不常驻后台监听节点切换，避免额外资源占用和频繁探测外部检测站；在换完节点或准备开始 Claude 任务前双击运行即可，约 10 秒出全部结果。
+不会。本工具不常驻后台监听节点切换，避免额外资源占用和频繁探测外部检测站；在换完节点或准备开始 Claude 任务前双击运行即可，约 10 秒出快速体检结果。
 
 **Q2：为什么 `Scamalytics` 或 `proxycheck.io` 有时显示限流/限额已满？**
 `Scamalytics` 对短时间高频访问可能触发限流，`proxycheck.io` 免 Key 接口每 IP 每日限 100 次查询（共享出口节点容易被同 IP 其他用户提前用完额度）。这两项在受限时均会自动降级为参考信息（`INFO`），不会阻塞其他核心防泄露检测。

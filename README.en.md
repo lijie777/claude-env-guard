@@ -14,7 +14,7 @@
 
 **A native Windows pre-flight environment checker & safe one-click fixer for Claude Web and Claude Code CLI (C# / WPF · Zero third-party dependencies · ~400 KB lightweight or self-contained single-file `.exe`)**
 
-> Run a ~10-second pre-flight check before starting any Claude session. Verify egress region, DNS leaks, IPv6 leaks, IP fraud score, multi-source VPN/proxy & shared-device estimate, timezone alignment, Chrome settings, and Claude Code CLI cleanliness — then launch Claude with one click once all red-line checks pass.
+> Startup runs 15 local and third-party checks. Only a manual official check contacts Claude services. WebRTC and UDP diagnostics are optional.
 
 <p align="center">
   <img src="docs/assets/screenshot-main.png" alt="ClaudeEnvGuard Main Dashboard Screenshot" width="840" />
@@ -55,41 +55,46 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 ## Key Features
 
 - **Zero-Dependency Native Single File**: Built on `.NET 5.0-windows` WPF with **zero third-party NuGet packages** and a custom 7-size multi-resolution icon. Available as a tiny **~400 KB** framework-dependent `.exe` or a **~144 MB** self-contained `.exe` requiring no .NET runtime installation.
-- **Two-Tier Inspection**:
-  - **Automatic Quick Scan (18 concurrent checks, ~5–14s)**: Runs on startup with progressive per-card updates and built-in cold-start retry handling.
+- **Three groups of checks**
+  - **Automatic Quick Scan (15 concurrent checks, ~5–14s)**: Runs on startup with progressive per-card updates and built-in cold-start retry handling.
+  - **Manual official checks** run three checks from the top **Claude 官方检测** button or **运行官方检测** in the official section. Both buttons run the same checks.
   - **On-Demand Deep Browser Check (~10–12s)**: Launches your local Chrome or Edge in `--headless=new` mode using native `ClientWebSocket` CDP (no Playwright or Electron bundle), inspects live WebRTC, DNS, browser IPv6 probes on `https://ipleak.net`, and live `Intl` timezone/languages, then cleanly shuts down via `Browser.close` with zero temp directory leftovers.
 - **Safe, Reversible One-Click Fixes**: Starts with standard user privileges (no annoying UAC prompt on launch). Elevates on demand (`runas`) only when you click an admin fix, with strict system whitelists for timezone IDs and network adapter names.
-- **Launch checks** require a completed quick scan, no high-risk findings and no unresolved red-line checks. Quick scans, browser checks and fixes temporarily lock both launch buttons and report copying. UDP diagnostics never block launch or affect the overall verdict. Warnings, informational items and an unstarted browser scan do not block launch. A failed or inconclusive browser check requires a new deep scan.
+- **Launch rules** allow launch after the quick scan if there are no blocking results. Skipping official checks and WebRTC is allowed. A failed or inconclusive official or WebRTC check requires a manual recheck of that group. A new quick scan clears old samples without lifting an unresolved block. UDP never blocks launch.
+- **Credential isolation** disables cookies and automatic redirects for diagnostic HTTP clients. Browser and IPv6 probe processes inherit only a limited set of system environment variables. CLI configuration is parsed locally, keeping endpoint origins and proxy variable names only. The app does not run Claude sign-in commands. Manually launching Claude uses your normal account environment.
 - **Evidence and reporting** include the source, observations and verdict criteria for all 20 items, including skipped checks. Reports omit proxy credentials, URL queries, user profile paths and the internal host check’s hostname and addresses. Review the public egress IP, location and DNS information before sharing.
 
 ---
 
 ## Check Matrix & Evaluation Criteria
 
-### 1. Automatic Quick Scan (18 Checks)
+### 1. Automatic Quick Scan (15 Checks)
+
+The reference IP comes from `api.ipify.org`, with `api64.ipify.org` as fallback. No official service is queried if both fail. History starts in `ipify-history.json` and the old `egress-history.json` is preserved. These third-party results do not establish the IP seen by Claude.
 
 | Category | Check | Method | Pass / Warn / Fail Criteria |
 | :--- | :--- | :--- | :--- |
-| **Red-Line** | **Claude Region & Cloudflare Trace** | `GET https://claude.ai/cdn-cgi/trace` (with cold-start retry & independent `api.ipify.org` fallback) | Unsupported `loc` (`CN/HK/MO/RU/BY/KP/IR/SY/CU`) or unreachable → `FAIL`; supported region → `OK` |
-| **Red-Line** | **Anthropic API Backend & WAF Check** | Probes `https://api.anthropic.com/v1/messages` to verify JSON backend reachability, `CF-RAY`, and latency | `application/json` with no `cf-mitigated` → `OK`; `403` / `cf-mitigated` / unreachable → `FAIL` |
 | **Red-Line** | **DNS Leak & Region Consistency** | 5 concurrent random subdomain probes against `bash.ws` (with empty-result re-poll) | Any `CN` resolver → `FAIL`; 0 `CN` but resolver country differs from egress country → `WARN`; all match → `OK`, missing DNS evidence → `UNKNOWN` |
 | **Red-Line** | **IPv6 Leak Detection** | Check Windows bindings, default routes and global unicast addresses alongside `api6.ipify.org` and the current Clash configuration. | IPv6 response → `WARN`. Explicit network unreachable or unsupported address family → `OK`. On connection failure (including EOF or timeout), local checks pass only with at least one active physical adapter, all such adapters unbound from IPv6, no IPv6 default route or global unicast address, and both `ipv6` and `dns.ipv6` explicitly false in Clash. Insufficient evidence, HTTP errors or malformed responses → `UNKNOWN`. |
 | **Red-Line** | **TUN Adapter & Clash Strict Route** | Inspects active TUN adapters (`Meta/Mihomo/Clash/Wintun`) and `tun.strict-route` in `clash-verge.yaml` | Active TUN + `strict-route: true` → `OK`; missing TUN or `strict-route: false` → `WARN` |
 | **Red-Line** | **Clash DNS & Kill-Switch Config Audit** | Audits `clash-verge.yaml` for `dns.ipv6`, `respect-rules`, `#auto-select`/domestic `nameserver`, and `Claude-US` group purity | Clean DNS & pure US+`REJECT` `Claude-US` → `OK`; missing key fields, unsupported lists or a configured group missing nodes or REJECT → `UNKNOWN` (block and inline lists supported, static name checks only); non-US/`DIRECT` inside `Claude-US` → `FAIL` |
 | **Red-Line** | **Windows Smart Multi-Homed DNS** | Reads `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | Value `1` → `OK`; unset or `0` → `WARN` |
-| **IP & Env** | **IP Geolocation, ASN Type & Proxy Flag** | Queries `ip-api.com` (with retry; automatically checks `ExitIpv4` on dual-stack IPv6 nodes) for country/city, ASN, `hosting`, `mobile`, `proxy` | `proxy=true` → `FAIL`; `hosting=true` → `INFO`; residential/mobile → `OK` |
+| **IP & Env** | **IP Geolocation, ASN Type & Proxy Flag** | Queries `ip-api.com` for the third-party egress IP for country/city, ASN, `hosting`, `mobile`, `proxy` | `proxy=true` → `FAIL`; `hosting=true` → `INFO`; residential/mobile → `OK` |
 | **IP & Env** | **Scamalytics Fraud Score** | Extracts `Fraud Score` from `https://scamalytics.com/ip/{ip}` | `<= 25` → `OK`; `26–60` → `WARN`; `> 60` → `FAIL`; rate-limited → `INFO` |
 | **IP & Env** | **Multi-Source Proxy/VPN & Shared Device Estimate (`proxycheck.io`)** | Queries keyless `proxycheck.io` v2 (`vpn=3&asn=1&risk=2`) for independent `vpn`/`proxy` flags, risk score, operator, and `devices` estimate | `vpn=yes`/`proxy=yes` or `risk >= 67` → `FAIL`; single-IP device estimate `>= 20` or `risk 50–66` → `WARN`; otherwise with complete fields → `OK`, missing data or quota/timeout → `INFO` (*telemetry estimate, not live proxy user count*) |
-| **IP & Env** | **Multi-DB GeoIP Consistency (Broadcast IP Check)** | Zero-extra-request cross-check of country codes across Cloudflare `loc`, `ip-api`, and `proxycheck.io` | Any restricted region → `FAIL` first. Only compare sources for the same IP. Agreement → `OK`, divergence → `WARN`, insufficient coverage → `INFO` |
-| **IP & Env** | **Local Egress IP Drift History** | Compares current egress against `%LOCALAPPDATA%\ClaudeEnvGuard\egress-history.json` baseline | Unchanged → `OK`; same-country or same-`/32` IPv6 pool rotation → `INFO`; cross-country drift within 24h → `WARN` |
-| **IP & Env** | **Multi-Connection Egress Lock (Rotating Pool Check)** | Opens 3 fresh `Connection: close` TCP connections to `claude.ai/cdn-cgi/trace` to detect rotating exit pools | All 3 lock to same IP → `OK`; same-`/32` server IPv6 pool rotation → `WARN`; rotating IPv4 / multi-prefix pool → `FAIL` |
+| **IP & Env** | **Multi-DB GeoIP Consistency (Broadcast IP Check)** | Zero-extra-request cross-check of country codes from `ip-api` and `proxycheck.io` | Any restricted region → `FAIL` first. Only compare sources for the same IP. Agreement → `OK`, divergence → `WARN`, insufficient coverage → `INFO` |
+| **IP & Env** | **Local Egress IP Drift History** | Compares current egress against `%LOCALAPPDATA%\ClaudeEnvGuard\ipify-history.json` baseline | Unchanged → `OK`; same-country or same-`/32` IPv6 pool rotation → `INFO`; cross-country drift within 24h → `WARN` |
 | **IP & Env** | **System vs. Node Timezone Alignment** | Compares local UTC offset (DST-aware) against egress node `offset` | `0h` delta → `OK`; mismatch → `WARN` (with one-click sync) |
 | **IP & Env** | **Multi-Client Egress Consistency** | Checks `HKCU\...\Internet Settings\ProxyEnable` and `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` | All disabled/unset → `OK`; active system proxy or proxy env vars → `WARN` |
 | **IP & Env** | **Chrome DoH, Language, Location & Proxy** | Read-only parse of Chrome `Local State` & `Default\Preferences` | No domestic DoH, no conflicting proxy, English primary language (`en-*`), and no `claude.ai`/`anthropic.com` geolocation allow → `OK`; otherwise → `WARN` |
-| **IP & Env** | **Claude Code CLI Config Cleanliness** | Read-only check of `ANTHROPIC_BASE_URL` & proxy entries in env and `~/.claude/settings.json` (never reads API keys or tokens) | Official or unset base URL & no conflicting proxies → `OK`; non-official relay URL or proxy override → `WARN` |
+| **IP & Env** | **Claude Code CLI Config Cleanliness** | Read-only check of `ANTHROPIC_BASE_URL` & proxy entries in env and `~/.claude/settings.json` (does not extract API key or token fields) | Official or unset base URL & no conflicting proxies → `OK`; non-official relay URL or proxy override → `WARN` |
 | **Compat** | **Internal Corporate Host Check** | 4s-timeout DNS lookup for optional `InternalHost` in `appsettings.json` | Resolves to RFC1918 private IP → `OK`; empty setting → skipped (`INFO`) |
 
-### 2. On-Demand Diagnostics
+### 2. Manual official checks (3)
+
+Each click sends three separate GET requests to `claude.ai/cdn-cgi/trace` and one unauthenticated GET to `api.anthropic.com/v1/messages`. The first valid Trace sample provides the displayed web IP. All three samples contribute to region and stability checks. The API check measures connectivity only. It does not reveal the API egress IP, send a model message or verify account status.
+
+### 3. Optional diagnostics (2)
 
 | Category | Check | Method | Pass / Fail Criteria |
 | :--- | :--- | :--- | :--- |
@@ -132,7 +137,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# Run unit tests (181 offline assertions)
+# Run unit tests (209 offline assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Launch WPF GUI
@@ -227,7 +232,7 @@ claude-env-guard/
 │   ├── ClaudeEnvGuard.Core/                              # Core library (UI-free, unit-testable)
 │   │   ├── Models/                                       # CheckModels, AppSettings
 │   │   ├── Parsers/                                      # Pure parsers & RFC 5389 STUN decoder
-│   │   ├── Checks/                                       # 18 quick checks + on-demand WebRTC and UDP diagnostics
+│   │   ├── Checks/                                       # 15 quick checks, 3 official checks and 2 optional diagnostics
 │   │   ├── Fixes/                                        # Whitelisted fixes & Claude launchers
 │   │   └── Services/                                     # Concurrent orchestrator, drift store & reporter
 │   └── ClaudeEnvGuard/                                   # WPF desktop app (MVVM)
@@ -235,7 +240,7 @@ claude-env-guard/
 │       ├── Styles/Theme.xaml                             # Slate Dark UI theme
 │       ├── ViewModels/                                   # Commands, item & main ViewModels
 │       └── Views/                                        # MainWindow.xaml / .cs
-└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (181 unit + live E2E)
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (209 unit + live E2E)
 ```
 
 ---
@@ -243,7 +248,7 @@ claude-env-guard/
 ## Running Tests
 
 ```powershell
-# Offline unit tests (181 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
+# Offline unit tests (209 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Live end-to-end verification (hits live network endpoints + local headless Chrome)

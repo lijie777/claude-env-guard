@@ -12,7 +12,7 @@ namespace ClaudeEnvGuard.Core.Services
 {
     public sealed class EnvCheckOrchestrator
     {
-        private readonly AppSettings _settings;
+        private readonly OfficialChecks _official = new();
         private readonly IReadOnlyList<IEnvCheck> _phase1Checks;
         private readonly ClashConfigAuditCheck _clashAudit;
         private readonly IpReputationCheck _ipReputationCheck;
@@ -20,22 +20,18 @@ namespace ClaudeEnvGuard.Core.Services
         private readonly ProxyCheckReputationCheck _proxyCheckReputationCheck;
         private readonly GeoIpConsistencyCheck _geoIpConsistencyCheck;
         private readonly EgressDriftHistoryCheck _egressDriftHistoryCheck;
-        private readonly EgressPoolStabilityCheck _egressPoolStabilityCheck;
         private readonly UdpRelayHealthCheck _udpRelayCheck;
         private readonly TimezoneAlignmentCheck _timezoneCheck;
         private readonly DnsLeakCheck _dnsLeakCheck;
 
         public EnvCheckOrchestrator(AppSettings settings)
         {
-            _settings = settings;
             _clashAudit = new ClashConfigAuditCheck(settings);
             _phase1Checks = new IEnvCheck[]
             {
                 new ClashTunStrictRouteCheck(settings),
                 new WindowsSmartDnsCheck(),
                 new ProxyConsistencyCheck(),
-                new CloudflareTraceCheck(),
-                new AnthropicApiReachabilityCheck(),
                 new Ipv6LeakCheck(),
                 new ChromeConfigCheck(),
                 new ClaudeCliConfigCheck(),
@@ -46,7 +42,6 @@ namespace ClaudeEnvGuard.Core.Services
             _proxyCheckReputationCheck = new ProxyCheckReputationCheck();
             _geoIpConsistencyCheck = new GeoIpConsistencyCheck();
             _egressDriftHistoryCheck = new EgressDriftHistoryCheck();
-            _egressPoolStabilityCheck = new EgressPoolStabilityCheck();
             _udpRelayCheck = new UdpRelayHealthCheck();
             _timezoneCheck = new TimezoneAlignmentCheck();
             _dnsLeakCheck = new DnsLeakCheck();
@@ -61,7 +56,6 @@ namespace ClaudeEnvGuard.Core.Services
             all.Add(_proxyCheckReputationCheck);
             all.Add(_geoIpConsistencyCheck);
             all.Add(_egressDriftHistoryCheck);
-            all.Add(_egressPoolStabilityCheck);
             all.Add(_timezoneCheck);
             all.Add(_dnsLeakCheck);
 
@@ -75,13 +69,14 @@ namespace ClaudeEnvGuard.Core.Services
                 Detail = EnvParsers.FormatEvidence(c.Title, "未执行", "等待本轮检测。")
             }).ToList();
 
+            list.AddRange(OfficialChecks.Placeholders());
             list.Add(new CheckItemResult
             {
                 Id = "deep_webrtc",
                 Title = "浏览器 WebRTC 与 ipleak.net DNS（深度）",
                 Category = CheckCategory.RedLine,
                 Status = CheckStatus.Info,
-                Summary = "按需执行：点击右上角「WebRTC 深度检测」运行",
+                Summary = "按需执行：点击「WebRTC 深度检测」运行",
                 Detail = EnvParsers.FormatEvidence("Chrome / Edge 临时配置与 ipleak.net", "本轮未执行", "按需检测，快速体检不包含浏览器实测。")
             });
 
@@ -97,6 +92,9 @@ namespace ClaudeEnvGuard.Core.Services
             });
             return list;
         }
+
+        public Task<OfficialResults> RunOfficialAsync(CancellationToken cancellationToken) =>
+            _official.RunAsync(cancellationToken);
 
         public Task<CheckItemResult> RunUdpAsync(EnvContext context, CancellationToken cancellationToken) =>
             _udpRelayCheck.RunAsync(context, cancellationToken);
@@ -144,13 +142,16 @@ namespace ClaudeEnvGuard.Core.Services
 
             // Reuse this scan's Clash settings when evaluating IPv6. Missing fields stay unknown.
             await RunSingleAsync(_clashAudit).ConfigureAwait(false);
+            var baseline = SharedHttp.GetReferenceIpAsync(SharedHttp.Client, cancellationToken);
             await Task.WhenAll(_phase1Checks.Select(RunSingleAsync)).ConfigureAwait(false);
+            context.ExitIp = await baseline.ConfigureAwait(false);
+            if (context.ExitIp != null && !context.ExitIp.Contains(':')) context.ExitIpv4 = context.ExitIp;
+            cancellationToken.ThrowIfCancellationRequested();
 
-            // Phase 2: ip-api + Scamalytics + proxycheck.io + egress pool stability in parallel
+            // Phase 2: third-party reputation checks in parallel
             var ipRepTask = RunSingleAsync(_ipReputationCheck);
             var scamTask = RunSingleAsync(_scamalyticsCheck);
             var proxyCheckTask = RunSingleAsync(_proxyCheckReputationCheck);
-            var poolTask = RunSingleAsync(_egressPoolStabilityCheck);
 
             await ipRepTask.ConfigureAwait(false);
 
@@ -163,7 +164,7 @@ namespace ClaudeEnvGuard.Core.Services
             var geoIpTask = RunSingleAsync(_geoIpConsistencyCheck);
             var driftTask = RunSingleAsync(_egressDriftHistoryCheck);
 
-            await Task.WhenAll(scamTask, poolTask, tzTask, dnsTask, driftTask, geoIpTask).ConfigureAwait(false);
+            await Task.WhenAll(scamTask, tzTask, dnsTask, driftTask, geoIpTask).ConfigureAwait(false);
             return context;
         }
 
@@ -176,7 +177,7 @@ namespace ClaudeEnvGuard.Core.Services
                 var ipv4Extra = !string.IsNullOrWhiteSpace(ctx.ExitIpv4) && !string.Equals(ctx.ExitIpv4, ctx.ExitIp, StringComparison.OrdinalIgnoreCase)
                     ? $" (IPv4: {ctx.ExitIpv4})"
                     : "";
-                sb.AppendLine($"出口 IP: {ctx.ExitIp}{ipv4Extra} | 地区: {ctx.RegionCity ?? ctx.CloudflareLoc} | Scamalytics: {(ctx.ScamalyticsScore.HasValue ? $"{ctx.ScamalyticsScore}/100" : "N/A")}");
+                sb.AppendLine($"第三方检测出口 IP: {ctx.ExitIp}{ipv4Extra} | 地区: {ctx.RegionCity ?? ctx.CountryCode ?? "未知"} | Scamalytics: {(ctx.ScamalyticsScore.HasValue ? $"{ctx.ScamalyticsScore}/100" : "N/A")}");
             }
             sb.AppendLine();
             foreach (var item in items)
@@ -190,7 +191,12 @@ namespace ClaudeEnvGuard.Core.Services
                     CheckStatus.Unknown => "UNKNOWN",
                     _ => "...."
                 };
-                var optional = item.Category == CheckCategory.OptionalDiagnostic ? "（可选诊断，不影响启动）" : "";
+                var optional = item.Category switch
+                {
+                    CheckCategory.OptionalDiagnostic => "（可选诊断，不影响启动）",
+                    CheckCategory.Official => "（官方手动检测）",
+                    _ => ""
+                };
                 sb.AppendLine($"[{tag}] {item.Title}{optional}: {item.Summary}");
                 if (!string.IsNullOrWhiteSpace(item.Detail))
                 {

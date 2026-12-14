@@ -171,9 +171,13 @@ namespace ClaudeEnvGuard.Tests
         private static async Task TestLaunchGateAsync()
         {
             var placeholders = new EnvCheckOrchestrator(new AppSettings()).CreateInitialPlaceholders();
-            Assert(placeholders.Count(i => i.Status == CheckStatus.Pending) == 18 &&
+            Assert(placeholders.Count(i => i.Status == CheckStatus.Pending) == 15 &&
                 placeholders.Single(i => i.Id == "udp_relay").Status == CheckStatus.Info,
-                "Only 18 quick checks are pending, UDP is opt-in");
+                "Only 15 quick checks are pending, UDP is opt-in");
+            Assert(placeholders.Count == 20 && placeholders.Count(i => i.Status == CheckStatus.Info) == 5 &&
+                placeholders.Where(i => i.Id is "cloudflare_trace" or "anthropic_api" or "egress_pool_stability")
+                    .All(i => i.Status == CheckStatus.Info && i.Summary.Contains("未检测")),
+                "Official probes are not scheduled by startup");
             var deepResult = new TaskCompletionSource<CheckItemResult>();
             var fixResult = new TaskCompletionSource<FixOutcome>();
             var quickReady = new TaskCompletionSource<bool>();
@@ -189,7 +193,7 @@ namespace ClaudeEnvGuard.Tests
                 return new EnvContext { ExitIp = $"203.0.113.{round}" };
             }, (ctx, ct) => { comparedIp = ctx.ExitIp; return deepResult.Task; }, (action, payload) => fixResult.Task);
             bool Locked() => !vm.LaunchClaudeCliCommand.CanExecute(null) && !vm.LaunchClaudeWebCommand.CanExecute(null);
-            var deep = vm.RedLineItems.Single(i => i.Id == "deep_webrtc");
+            var deep = vm.BrowserItem;
             var quick = vm.RunQuickAsync();
             Assert(Locked() && !vm.RunDeepWebRtcCommand.CanExecute(null) && !vm.RestoreBeijingTzCommand.CanExecute(null),
                 "Quick scan locks launches, deep scan and fixes");
@@ -330,6 +334,8 @@ function Disable-TestBinding { param($InputObject,$Confirm)
 
         private static async Task RunRegressionTestsAsync()
         {
+            await TestProbeIsolationAsync();
+            await TestOfficialChecksAsync();
             await TestProbeFailuresAsync();
             await TestIpv6EvidenceAsync();
             await TestLaunchGateAsync();
@@ -343,7 +349,7 @@ function Disable-TestBinding { param($InputObject,$Confirm)
                 "Restricted country overrides GeoIP agreement");
             Assert(EnvParsers.EvaluateGeoIpConsistency(null, "HK", null).Status == CheckStatus.Fail,
                 "A single restricted source still fails");
-            var dual = new EnvContext { ExitIp = "2001:db8::7", ExitIpv4 = "203.0.113.7", CloudflareLoc = "US",
+            var dual = new EnvContext { ExitIp = "2001:db8::7", ExitIpv4 = "203.0.113.7",
                 CountryCode = "JP", ProxyCheckCountryCode = "JP" };
             var geo = await new GeoIpConsistencyCheck().RunAsync(dual, ct);
             Assert(geo.Status == CheckStatus.Ok && !geo.Summary.Contains("广播"), "GeoIP compares like addresses on dual stack");

@@ -19,7 +19,8 @@ namespace ClaudeEnvGuard.Core.Models
         RedLine,
         IpAndEnv,
         Compatibility,
-        OptionalDiagnostic
+        OptionalDiagnostic,
+        Official
     }
 
     public enum FixActionType
@@ -50,15 +51,13 @@ namespace ClaudeEnvGuard.Core.Models
 
         public static bool IsUnresolved(CheckCategory category, CheckStatus status) =>
             status is CheckStatus.Running or CheckStatus.Pending ||
-            (category == CheckCategory.RedLine && status == CheckStatus.Unknown);
+            ((category == CheckCategory.RedLine || category == CheckCategory.Official) && status == CheckStatus.Unknown);
     }
 
     public sealed class EnvContext
     {
         public string? ExitIp { get; set; }
         public string? ExitIpv4 { get; set; }
-        public string? CloudflareLoc { get; set; }
-        public string? CloudflareColo { get; set; }
         public string? CountryCode { get; set; }
         public string? CountryName { get; set; }
         public string? RegionCity { get; set; }

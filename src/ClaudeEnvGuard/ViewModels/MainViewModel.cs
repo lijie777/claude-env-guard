@@ -25,6 +25,7 @@ namespace ClaudeEnvGuard.ViewModels
         private readonly EnvCheckOrchestrator _orchestrator;
         private readonly DeepWebRtcCheck _deepWebRtcCheck;
         private readonly Func<Action<CheckItemResult>, CancellationToken, Task<EnvContext>> _runQuick;
+        private readonly Func<CancellationToken, Task<OfficialResults>> _runOfficial;
         private readonly Func<EnvContext, CancellationToken, Task<CheckItemResult>> _runDeep;
         private readonly Func<EnvContext, CancellationToken, Task<CheckItemResult>> _runUdp;
         private readonly Func<FixActionType, string?, Task<FixOutcome>> _executeFix;
@@ -35,15 +36,17 @@ namespace ClaudeEnvGuard.ViewModels
 
         private bool _isQuickRunning;
         private bool _isDeepRunning;
+        private bool _isOfficialRunning;
+        private string _pillOfficial = "Claude 网页出口：未检测";
         private bool _isFixing;
         private bool _hasCompletedQuickCheck;
         private int _lastFailCount;
         private int _lastWarnCount;
         private int _unresolvedRedLines;
         private string _bannerTitle = "准备就绪，正在启动快速体检...";
-        private string _bannerSubTitle = "检测 TUN、DNS 泄露、IPv6、Cloudflare 接入与时区一致性";
+        private string _bannerSubTitle = "检测 TUN、DNS 泄露、IPv6、第三方出口与时区一致性";
         private Brush _bannerAccent = Freeze("#3B82F6");
-        private string _pillIp = "出口 IP：检测中...";
+        private string _pillIp = "第三方出口：检测中...";
         private string _pillScam = "欺诈分：--";
         private string _pillDns = "DNS：--";
         private string _footerMeta = "尚未完成检测";
@@ -52,9 +55,12 @@ namespace ClaudeEnvGuard.ViewModels
         public ObservableCollection<CheckItemViewModel> RedLineItems { get; } = new();
         public ObservableCollection<CheckItemViewModel> IpAndEnvItems { get; } = new();
         public ObservableCollection<CheckItemViewModel> CompatItems { get; } = new();
+        public ObservableCollection<CheckItemViewModel> OfficialItems { get; } = new();
+        public CheckItemViewModel BrowserItem => _itemMap["deep_webrtc"];
         public ObservableCollection<CheckItemViewModel> OptionalItems { get; } = new();
 
         public AsyncRelayCommand RunQuickCommand { get; }
+        public AsyncRelayCommand RunOfficialCommand { get; }
         public AsyncRelayCommand RunDeepWebRtcCommand { get; }
         public AsyncRelayCommand RunUdpCommand { get; }
         public AsyncRelayCommand FixItemCommand { get; }
@@ -75,12 +81,14 @@ namespace ClaudeEnvGuard.ViewModels
             Func<Action<CheckItemResult>, CancellationToken, Task<EnvContext>>? runQuick,
             Func<EnvContext, CancellationToken, Task<CheckItemResult>>? runDeep,
             Func<FixActionType, string?, Task<FixOutcome>>? executeFix,
-            Func<EnvContext, CancellationToken, Task<CheckItemResult>>? runUdp = null)
+            Func<EnvContext, CancellationToken, Task<CheckItemResult>>? runUdp = null,
+            Func<CancellationToken, Task<OfficialResults>>? runOfficial = null)
         {
             _settings = AppSettings.Load();
             _orchestrator = new EnvCheckOrchestrator(_settings);
             _deepWebRtcCheck = new DeepWebRtcCheck();
             _runQuick = runQuick ?? _orchestrator.RunQuickChecksAsync;
+            _runOfficial = runOfficial ?? _orchestrator.RunOfficialAsync;
             _runDeep = runDeep ?? _deepWebRtcCheck.RunAsync;
             _runUdp = runUdp ?? _orchestrator.RunUdpAsync;
             _executeFix = executeFix ?? FixExecutor.ExecuteAsync;
@@ -89,16 +97,19 @@ namespace ClaudeEnvGuard.ViewModels
             {
                 var vm = new CheckItemViewModel(item);
                 _itemMap[item.Id] = vm;
+                if (item.Id == "deep_webrtc") continue;
                 switch (item.Category)
                 {
                     case CheckCategory.RedLine: RedLineItems.Add(vm); break;
                     case CheckCategory.IpAndEnv: IpAndEnvItems.Add(vm); break;
+                    case CheckCategory.Official: OfficialItems.Add(vm); break;
                     case CheckCategory.OptionalDiagnostic: OptionalItems.Add(vm); break;
                     default: CompatItems.Add(vm); break;
                 }
             }
 
             RunQuickCommand = new AsyncRelayCommand(_ => RunQuickAsync(), _ => !IsBusy, ex => ToastMessage = $"快速体检异常：{ex.Message}");
+            RunOfficialCommand = new AsyncRelayCommand(_ => RunOfficialAsync(), _ => CanRunOfficial);
             RunDeepWebRtcCommand = new AsyncRelayCommand(_ => RunDeepWebRtcAsync(), _ => CanRunDeep, ex => ToastMessage = $"深度检测异常：{ex.Message}");
             RunUdpCommand = new AsyncRelayCommand(_ => RunUdpAsync(), _ => CanRunUdp);
             FixItemCommand = new AsyncRelayCommand(p => RunFixAsync(p as CheckItemViewModel), _ => !IsBusy, ex => ToastMessage = $"修复执行异常：{ex.Message}");
@@ -160,7 +171,8 @@ namespace ClaudeEnvGuard.ViewModels
             }
         }
 
-        public bool IsBusy => IsQuickRunning || IsDeepRunning || IsFixing;
+        public bool IsBusy => IsQuickRunning || IsDeepRunning || _isOfficialRunning || IsFixing;
+        private bool CanRunOfficial => !IsBusy && _hasCompletedQuickCheck && _quickCts != null;
         private bool CanRunUdp => !IsBusy && _hasCompletedQuickCheck && _lastContext != null &&
             _quickCts != null && _itemMap["udp_relay"].Status != CheckStatus.Running;
         private bool CanRunDeep => !IsBusy && _hasCompletedQuickCheck && !string.IsNullOrWhiteSpace(_lastContext?.ExitIp);
@@ -169,6 +181,7 @@ namespace ClaudeEnvGuard.ViewModels
             : !_hasCompletedQuickCheck ? "等待快速体检完成"
             : _lastFailCount > 0 ? $"有 {_lastFailCount} 项高风险，请处理后复测"
             : _unresolvedRedLines > 0 ? $"有 {_unresolvedRedLines} 项红线检测未确认，请复测"
+            : OfficialItems.All(i => i.Status == CheckStatus.Info) ? "官方连通性尚未验证，可按需检测或直接启动"
             : _lastWarnCount > 0 ? $"未发现阻断项，仍有 {_lastWarnCount} 项提示或未确认结果"
             : "本轮已执行的检查未发现阻断项";
 
@@ -176,6 +189,7 @@ namespace ClaudeEnvGuard.ViewModels
         {
             OnPropertyChanged(nameof(IsBusy));
             RunQuickCommand.RaiseCanExecuteChanged();
+            RunOfficialCommand.RaiseCanExecuteChanged();
             RunDeepWebRtcCommand.RaiseCanExecuteChanged();
             RunUdpCommand.RaiseCanExecuteChanged();
             FixItemCommand.RaiseCanExecuteChanged();
@@ -195,6 +209,7 @@ namespace ClaudeEnvGuard.ViewModels
         public string BannerTitle { get => _bannerTitle; private set { _bannerTitle = value; OnPropertyChanged(); } }
         public string BannerSubTitle { get => _bannerSubTitle; private set { _bannerSubTitle = value; OnPropertyChanged(); } }
         public Brush BannerAccent { get => _bannerAccent; private set { _bannerAccent = value; OnPropertyChanged(); } }
+        public string PillOfficial { get => _pillOfficial; private set { _pillOfficial = value; OnPropertyChanged(); } }
         public string PillIp { get => _pillIp; private set { _pillIp = value; OnPropertyChanged(); } }
         public string PillScam { get => _pillScam; private set { _pillScam = value; OnPropertyChanged(); } }
         public string PillDns { get => _pillDns; private set { _pillDns = value; OnPropertyChanged(); } }
@@ -222,13 +237,18 @@ namespace ClaudeEnvGuard.ViewModels
             {
                 // A quick scan cannot clear an unresolved browser finding.
                 var requireDeep = item.Id == "deep_webrtc" && (previousDeep == CheckStatus.Fail || previousDeep == CheckStatus.Unknown);
-                _itemMap[item.Id].Apply(requireDeep ? _deepWebRtcCheck.Inconclusive("上次浏览器检测未通过，请重新运行深度检测") : item);
+                var vm = _itemMap[item.Id];
+                if (item.Category == CheckCategory.Official && (vm.Status == CheckStatus.Fail || vm.Status == CheckStatus.Unknown))
+                    vm.Apply(OfficialUnknown(vm, "上次官方检测异常，请重新运行「Claude 官方检测」"));
+                else
+                    vm.Apply(requireDeep ? _deepWebRtcCheck.Inconclusive("上次浏览器检测未通过，请重新运行深度检测") : item);
             }
             ToastMessage = "";
             BannerTitle = "正在并发体检当前网络与环境...";
             BannerSubTitle = "各项完成后将实时刷新（预计 5～10 秒）";
             BannerAccent = Freeze("#6366F1");
-            PillIp = "出口 IP：检测中...";
+            PillIp = "第三方出口：检测中...";
+            PillOfficial = "Claude 网页出口：未检测";
             PillScam = "欺诈分：--";
             PillDns = "DNS：探测中...";
 
@@ -260,6 +280,47 @@ namespace ClaudeEnvGuard.ViewModels
             finally
             {
                 IsQuickRunning = false;
+            }
+        }
+
+        private static CheckItemResult OfficialUnknown(CheckItemViewModel vm, string reason) => new()
+        {
+            Id = vm.Id, Title = vm.Title, Category = vm.Category, Status = CheckStatus.Unknown,
+            Summary = reason, Detail = EnvParsers.FormatEvidence(vm.Title, "本轮未取得有效结果", "请重新执行官方检测，快速体检不能解除该限制。")
+        };
+
+        internal async Task RunOfficialAsync()
+        {
+            if (!CanRunOfficial) return;
+            var token = _quickCts!.Token;
+            _isOfficialRunning = true;
+            NotifyBusyChanged();
+            PillOfficial = "Claude 网页出口：检测中…";
+            BannerTitle = "正在检测 Claude 官方连通性";
+            BannerSubTitle = "3 次网页出口采样和 1 次 API 探测，不附加账号凭据";
+            ToastMessage = "";
+            foreach (var item in OfficialItems)
+                item.Apply(new CheckItemResult { Status = CheckStatus.Running, Summary = "检测中…" });
+
+            try
+            {
+                var result = await _runOfficial(token);
+                token.ThrowIfCancellationRequested();
+                foreach (var vm in OfficialItems)
+                    vm.Apply(result.Items.Single(x => x.Id == vm.Id));
+                PillOfficial = $"Claude 网页出口：{result.WebIp ?? "未获取"}";
+            }
+            catch (Exception ex)
+            {
+                foreach (var vm in OfficialItems)
+                    vm.Apply(OfficialUnknown(vm, ex is OperationCanceledException ? "官方检测已取消" : "官方检测未完成"));
+                PillOfficial = "Claude 网页出口：未获取";
+            }
+            finally
+            {
+                _isOfficialRunning = false;
+                RefreshSummaryBanner(_lastContext, null);
+                NotifyBusyChanged();
             }
         }
 
@@ -385,7 +446,7 @@ namespace ClaudeEnvGuard.ViewModels
             var fails = all.Count(x => x.Status == CheckStatus.Fail);
             _unresolvedRedLines = all.Count(x => CheckItemResult.IsUnresolved(x.Category, x.Status));
             var warns = all.Count(x => x.Status == CheckStatus.Warn
-                || (x.Category != CheckCategory.RedLine && x.Status == CheckStatus.Unknown));
+                || (x.Status == CheckStatus.Unknown && !CheckItemResult.IsUnresolved(x.Category, x.Status)));
             _lastFailCount = fails;
             _lastWarnCount = warns;
             NotifyLaunchStateChanged();
@@ -393,7 +454,7 @@ namespace ClaudeEnvGuard.ViewModels
             if (fails > 0)
             {
                 BannerTitle = $"发现 {fails} 项高风险红线问题，请先处理后再用 Claude";
-                BannerSubTitle = $"同时存在 {warns} 项次要提示 · 点击高风险项右侧按钮可一键修复或展开查看详情";
+                BannerSubTitle = $"另有 {_unresolvedRedLines} 项关键检测未确认、{warns} 项提示，请展开查看详情";
                 BannerAccent = Freeze("#EF4444");
             }
             else if (_unresolvedRedLines > 0)
@@ -412,7 +473,7 @@ namespace ClaudeEnvGuard.ViewModels
             {
                 BannerTitle = "本轮检测未发现阻断项";
                 BannerSubTitle = _itemMap["deep_webrtc"].Status == CheckStatus.Info
-                    ? "尚未执行浏览器深度检测，可按需运行" : "请查看各项实测数据和判定依据";
+                    ? "浏览器深度检测尚未执行，可按需运行" : "请查看各项实测数据和判定依据";
                 BannerAccent = Freeze("#10B981");
             }
 
@@ -421,8 +482,8 @@ namespace ClaudeEnvGuard.ViewModels
                 var (repIp, usedDualV4) = ClaudeEnvGuard.Core.Parsers.EnvParsers.SelectReputationTargetIp(ctx.ExitIp, ctx.ExitIpv4);
                 var ipDisplay = usedDualV4 ? $"{repIp} + IPv6" : repIp;
                 PillIp = !string.IsNullOrWhiteSpace(ipDisplay)
-                    ? $"出口：{ipDisplay} ({ctx.RegionCity ?? ctx.CloudflareLoc ?? "?"})"
-                    : "出口：未获取";
+                    ? $"第三方出口：{ipDisplay} ({ctx.RegionCity ?? ctx.CountryCode ?? "?"})"
+                    : "第三方出口：未获取";
                 PillScam = ctx.ScamalyticsScore.HasValue ? $"欺诈分：{ctx.ScamalyticsScore} / 100" : "欺诈分：--";
                 PillDns = !string.IsNullOrWhiteSpace(ctx.DnsShortSummary) ? ctx.DnsShortSummary : "DNS：--";
             }

@@ -461,11 +461,18 @@ namespace ClaudeEnvGuard.Core.Parsers
             if (string.IsNullOrWhiteSpace(settingsJson))
                 return new ClaudeCliConfigSummary { SettingsFileFound = false };
 
+            using var stream = new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(settingsJson));
+            return ReadClaudeSettings(stream);
+        }
+
+        internal static ClaudeCliConfigSummary ReadClaudeSettings(System.IO.Stream stream)
+        {
             string? baseUrl = null;
             var proxies = new List<string>();
             try
             {
-                using var doc = JsonDocument.Parse(settingsJson);
+                // Parse UTF-8 directly. Never materialize credential fields as managed strings.
+                using var doc = JsonDocument.Parse(stream);
                 if (doc.RootElement.TryGetProperty("env", out var envEl))
                 {
                     foreach (var prop in envEl.EnumerateObject())
@@ -474,12 +481,11 @@ namespace ClaudeEnvGuard.Core.Parsers
                             && !prop.Name.Equals("HTTP_PROXY", StringComparison.OrdinalIgnoreCase)
                             && !prop.Name.Equals("HTTPS_PROXY", StringComparison.OrdinalIgnoreCase)
                             && !prop.Name.Equals("ALL_PROXY", StringComparison.OrdinalIgnoreCase)) continue;
-                        var val = prop.Value.GetString()?.Trim();
-                        if (string.IsNullOrWhiteSpace(val)) continue;
+                        if (prop.Value.ValueKind != JsonValueKind.String || prop.Value.ValueEquals("")) continue;
 
                         if (prop.Name.Equals("ANTHROPIC_BASE_URL", StringComparison.OrdinalIgnoreCase))
                         {
-                            baseUrl = val;
+                            baseUrl = DiagnosticText.Endpoint(prop.Value.GetString());
                         }
                         else
                         {
@@ -946,7 +952,9 @@ namespace ClaudeEnvGuard.Core.Parsers
             string? proxyCheckCountry,
             bool separateIpv6 = false)
         {
-            var source = "三库国家码交叉比对（claude.ai/cdn-cgi/trace + ip-api.com + proxycheck.io，零额外请求）";
+            var source = string.IsNullOrWhiteSpace(cfLoc)
+                ? "第三方检测出口国家码（ip-api.com 与 proxycheck.io）"
+                : "三库国家码交叉比对（Cloudflare、ip-api.com 与 proxycheck.io）";
             var sources = new List<(string Name, string Code)>();
             if (!string.IsNullOrWhiteSpace(cfLoc)) sources.Add(("Cloudflare", cfLoc.Trim().ToUpperInvariant()));
             if (!string.IsNullOrWhiteSpace(ipApiCountry)) sources.Add(("ip-api", ipApiCountry.Trim().ToUpperInvariant()));
@@ -997,7 +1005,7 @@ namespace ClaudeEnvGuard.Core.Parsers
             EgressSnapshot current,
             string? storePath = null)
         {
-            const string source = "本机出口历史 egress-history.json";
+            const string source = "第三方出口历史 ipify-history.json";
             var currCountry = (current.CountryCode ?? "").Trim().ToUpperInvariant();
             var currRegion = !string.IsNullOrWhiteSpace(current.RegionCity) ? current.RegionCity : (string.IsNullOrWhiteSpace(currCountry) ? "未知地区" : currCountry);
 
@@ -1084,7 +1092,7 @@ namespace ClaudeEnvGuard.Core.Parsers
             {
                 return (CheckStatus.Ok,
                     $"连续 {valid.Count} 次独立连接均锁定同一出口 IP（{distinct[0]}）",
-                    FormatEvidence(source, $"样本序列（{valid.Count} 次）：{seq}", "规则：多次独立新建连接均返回同一出口 IP，确认 Claude 链路无多 IP 轮询/负载均衡池行为，判定通过。"));
+                    FormatEvidence(source, $"样本序列（{valid.Count} 次）：{seq}", "本次独立连接的出口相同，不代表后续请求或 API 使用该出口。"));
             }
 
             var v6Prefixes = distinct.Select(GetIpv6Prefix32).ToList();

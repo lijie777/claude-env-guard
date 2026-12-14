@@ -45,14 +45,16 @@ $addresses=@(Get-NetIPAddress -AddressFamily IPv6 -Type Unicast -PolicyStore Act
             timeout.CancelAfter(TimeSpan.FromSeconds(6));
             try
             {
-                using var process = Process.Start(new ProcessStartInfo
+                var start = new ProcessStartInfo
                 {
                     FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
                     Arguments = "-NoProfile -NonInteractive -EncodedCommand " +
                         Convert.ToBase64String(Encoding.Unicode.GetBytes(Query)),
                     UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardOutput = true, RedirectStandardError = true
-                });
+                };
+                ProbeIsolation.RestrictChild(start);
+                using var process = Process.Start(start);
                 if (process == null) return null;
                 var output = process.StandardOutput.ReadToEndAsync();
                 var errors = process.StandardError.ReadToEndAsync();

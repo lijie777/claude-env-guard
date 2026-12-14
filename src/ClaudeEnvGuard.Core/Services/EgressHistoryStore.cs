@@ -19,7 +19,8 @@ namespace ClaudeEnvGuard.Core.Services
         public static string GetDefaultPath()
         {
             var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return Path.Combine(localApp, "ClaudeEnvGuard", "egress-history.json");
+            // Older releases recorded claude.ai samples. Keep those separate from ipify history.
+            return Path.Combine(localApp, "ClaudeEnvGuard", "ipify-history.json");
         }
 
         public string FilePath => _filePath;

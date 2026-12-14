@@ -23,19 +23,49 @@ namespace ClaudeEnvGuard.Core.Checks
     {
         public static readonly HttpClient Client = CreateClient();
 
-        private static HttpClient CreateClient()
+        internal static SocketsHttpHandler CreateHandler(bool local = false) => new()
         {
-            var handler = new SocketsHttpHandler
-            {
-                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
-            };
+            UseCookies = false,
+            AllowAutoRedirect = false,
+            Credentials = null,
+            DefaultProxyCredentials = null,
+            UseProxy = !local,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+        };
+
+        internal static HttpClient CreateClient(bool local = false)
+        {
+            var handler = CreateHandler(local);
             var client = new HttpClient(handler)
             {
                 Timeout = TimeSpan.FromSeconds(20)
             };
             client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
             return client;
+        }
+
+        internal static async Task<string?> GetReferenceIpAsync(HttpClient client, CancellationToken token)
+        {
+            // This baseline is independent of the official probes. Never substitute an official URL on failure.
+            foreach (var host in new[] { "api.ipify.org", "api64.ipify.org" })
+            {
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
+                attempt.CancelAfter(TimeSpan.FromSeconds(5));
+                try
+                {
+                    var json = await client.GetStringAsync($"https://{host}?format=json", attempt.Token).ConfigureAwait(false);
+                    using var doc = JsonDocument.Parse(json);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("ip", out var field) && field.ValueKind == JsonValueKind.String &&
+                        IPAddress.TryParse(field.GetString(), out var ip) && !IPAddress.IsLoopback(ip) &&
+                        !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.IPv6Any))
+                        return ip.ToString();
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException || ex is JsonException) { }
+            }
+            return null;
         }
 
         public static async Task<string> GetStringWithRetryAsync(string url, TimeSpan perAttemptTimeout, int maxAttempts, CancellationToken ct)
@@ -275,145 +305,6 @@ namespace ClaudeEnvGuard.Core.Checks
         }
     }
 
-    public sealed class CloudflareTraceCheck : IEnvCheck
-    {
-        public string Id => "cloudflare_trace";
-        public string Title => "Claude 接入地区与 Cloudflare 状态";
-        public CheckCategory Category => CheckCategory.RedLine;
-
-        public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
-        {
-            try
-            {
-                var content = await SharedHttp.GetStringWithRetryAsync(
-                    "https://claude.ai/cdn-cgi/trace",
-                    TimeSpan.FromSeconds(8),
-                    maxAttempts: 2,
-                    cancellationToken).ConfigureAwait(false);
-                var trace = EnvParsers.ParseCloudflareTrace(content);
-                if (!IPAddress.TryParse(trace.Ip, out _))
-                {
-                    return new CheckItemResult
-                    {
-                        Id = Id,
-                        Title = Title,
-                        Category = Category,
-                        Status = CheckStatus.Fail,
-                        Summary = "返回数据缺少出口 IP，请检查节点连通性",
-                        Detail = EnvParsers.FormatEvidence("claude.ai/cdn-cgi/trace", "响应缺少有效 IP", "无法确认接入地区，停止启动。")
-                    };
-                }
-
-                context.ExitIp = trace.Ip;
-                context.CloudflareLoc = trace.Loc;
-                context.CloudflareColo = trace.Colo;
-                if (!trace.Ip.Contains(':'))
-                {
-                    context.ExitIpv4 = trace.Ip;
-                }
-                else
-                {
-                    // Dual-stack proxy node connected to claude.ai over IPv6; also capture its IPv4 exit for IPv4 STUN/WebRTC matching
-                    try
-                    {
-                        var ip4Json = await SharedHttp.GetStringWithRetryAsync(
-                            "https://api.ipify.org?format=json",
-                            TimeSpan.FromSeconds(4),
-                            maxAttempts: 1,
-                            cancellationToken).ConfigureAwait(false);
-                        using var ip4Doc = JsonDocument.Parse(ip4Json);
-                        if (ip4Doc.RootElement.TryGetProperty("ip", out var ip4El)
-                            && IPAddress.TryParse(ip4El.GetString(), out var v4) && v4.AddressFamily == AddressFamily.InterNetwork)
-                            context.ExitIpv4 = v4.ToString();
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                    catch { }
-                }
-
-                const string traceSource = "GET https://claude.ai/cdn-cgi/trace（双栈 IPv6 时辅查 https://api.ipify.org）";
-                var traceObserved = $"ip={trace.Ip} · loc={trace.Loc} · colo={trace.Colo}"
-                                    + (!string.IsNullOrWhiteSpace(context.ExitIpv4) && !string.Equals(context.ExitIpv4, trace.Ip, StringComparison.OrdinalIgnoreCase)
-                                        ? $" · 节点 IPv4={context.ExitIpv4}" : "");
-
-                if (!Regex.IsMatch(trace.Loc, "^[A-Za-z]{2}$"))
-                {
-                    return new CheckItemResult
-                    {
-                        Id = Id, Title = Title, Category = Category, Status = CheckStatus.Unknown,
-                        Summary = "Cloudflare 未返回有效地区码",
-                        Detail = EnvParsers.FormatEvidence(traceSource, "缺少有效 loc", "无法确认接入地区。")
-                    };
-                }
-                if (EnvParsers.IsUnsupportedRegion(trace.Loc))
-                {
-                    return new CheckItemResult
-                    {
-                        Id = Id,
-                        Title = Title,
-                        Category = Category,
-                        Status = CheckStatus.Fail,
-                        Summary = $"出口 IP={trace.Ip} · 地区 loc={trace.Loc}（不支持地区！）· colo={trace.Colo}",
-                        Detail = EnvParsers.FormatEvidence(
-                            traceSource,
-                            traceObserved,
-                            $"红线规则：Cloudflare 边缘节点返回的 loc={trace.Loc} 属于 Claude 不支持地区列表（CN/HK/MO/RU/BY/KP/IR/SY/CU），判定高风险。请切换至美国/日本/英国等受支持地区节点。")
-                    };
-                }
-
-                return new CheckItemResult
-                {
-                    Id = Id,
-                    Title = Title,
-                    Category = Category,
-                    Status = CheckStatus.Ok,
-                    Summary = $"直通正常 · IP={trace.Ip} · loc={trace.Loc} · 机房={trace.Colo}",
-                    Detail = EnvParsers.FormatEvidence(
-                        traceSource,
-                        traceObserved,
-                        "规则：可匿名直连 claude.ai Cloudflare 边缘诊断页且 loc 不属于受限地区，判定通过。")
-                };
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                // Independent fallback timeout so a timed-out trace never cancels ipify
-                try
-                {
-                    var ipJson = await SharedHttp.GetStringWithRetryAsync(
-                        "https://api.ipify.org?format=json",
-                        TimeSpan.FromSeconds(5),
-                        maxAttempts: 1,
-                        cancellationToken).ConfigureAwait(false);
-                    using var doc = JsonDocument.Parse(ipJson);
-                    if (doc.RootElement.TryGetProperty("ip", out var ipEl))
-                    {
-                        var fallbackIp = ipEl.GetString();
-                        if (IPAddress.TryParse(fallbackIp, out var addr) && addr.AddressFamily == AddressFamily.InterNetwork)
-                            context.ExitIp = context.ExitIpv4 = addr.ToString();
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                catch { }
-
-                return new CheckItemResult
-                {
-                    Id = Id,
-                    Title = Title,
-                    Category = Category,
-                    Status = CheckStatus.Fail,
-                    Summary = "无法直连 claude.ai/cdn-cgi/trace（节点超时或被拦截）",
-                    Detail = EnvParsers.FormatEvidence(
-                        "GET https://claude.ai/cdn-cgi/trace（重试 2 次，超时 8s）",
-                        $"请求失败：{ex.GetType().Name}",
-                        "红线规则：无法连通 claude.ai Cloudflare 接入点，说明当前代理链路不通或已被拦截，判定高风险。")
-                };
-            }
-        }
-    }
-
     public sealed class Ipv6LeakCheck : IEnvCheck
     {
         private const string Source = "Windows 活跃物理网卡绑定、IPv6 路由及地址 / Clash 配置文件 / GET https://api6.ipify.org（5 秒超时）";
@@ -533,7 +424,7 @@ namespace ClaudeEnvGuard.Core.Checks
     public sealed class IpReputationCheck : IEnvCheck
     {
         public string Id => "ip_reputation";
-        public string Title => "IP 归属、类型与 Proxy 标记";
+        public string Title => "第三方出口 IP 归属、类型与 Proxy 标记";
         public CheckCategory Category => CheckCategory.IpAndEnv;
 
         public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
@@ -583,7 +474,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 var proxyStr = Flag(data.Proxy);
                 var dualTag = usedDualStackV4 ? $" [双栈核验 IPv4: {targetIp}]" : "";
                 var summary = $"{data.Country} · {data.RegionName} · {data.City} | 类型={typeStr} | Proxy={proxyStr}{dualTag}";
-                var ipApiObs = (usedDualStackV4 ? $"核验 IPv4={targetIp}（Claude 实际 IPv6={context.ExitIp}）" : $"IP={targetIp}")
+                var ipApiObs = (usedDualStackV4 ? $"核验 IPv4={targetIp}（第三方 IPv6={context.ExitIp}）" : $"IP={targetIp}")
                                + $" · 归属={data.Country}/{data.RegionName}/{data.City} · ASN={data.As} · ISP={data.Isp} · 时区={data.Timezone} · Hosting={Flag(data.Hosting)} · Proxy={proxyStr} · Mobile={Flag(data.Mobile)}";
                 var ipApiBasis = status switch
                 {
@@ -669,7 +560,7 @@ namespace ClaudeEnvGuard.Core.Checks
                         : (CheckStatus.Fail, "高风险，建议换节点");
                 var dualTag = usedDualStackV4 ? $" [IPv4: {targetIp}]" : "";
                 var scamObs = $"Fraud Score = {score.Value} / 100（核验目标：{targetIp}"
-                              + (usedDualStackV4 ? $"，双栈自动复查节点真实 IPv4，Claude 实际 IPv6={context.ExitIp}" : "") + "）";
+                              + (usedDualStackV4 ? $"，双栈自动复查节点真实 IPv4，第三方 IPv6={context.ExitIp}" : "") + "）";
                 var scamBasis = score.Value <= 25
                     ? "规则：Scamalytics 欺诈分 <= 25 为低风险通过区间（0~25 通过，26~60 提示，>60 高风险）。"
                     : score.Value <= 60
@@ -735,7 +626,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 if (usedDualStackV4)
                 {
                     summary += $" [IPv4: {targetIp}]";
-                    detail += $"\n【双栈说明】Claude 实际走 IPv6（{context.ExitIp}），本项已强制复查节点真实 IPv4（{targetIp}）防止随机 IPv6 掩盖信誉。";
+                    detail += $"\n【双栈说明】第三方检测出口为 IPv6（{context.ExitIp}），本项已强制复查节点真实 IPv4（{targetIp}）防止随机 IPv6 掩盖信誉。";
                 }
 
                 return new CheckItemResult
@@ -773,10 +664,7 @@ namespace ClaudeEnvGuard.Core.Checks
         public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
             var (status, summary, detail) = EnvParsers.EvaluateGeoIpConsistency(
-                context.CloudflareLoc,
-                context.CountryCode,
-                context.ProxyCheckCountryCode,
-                EnvParsers.SelectReputationTargetIp(context.ExitIp, context.ExitIpv4).UsedDualStackIpv4);
+                null, context.CountryCode, context.ProxyCheckCountryCode);
 
             return Task.FromResult(new CheckItemResult
             {
@@ -805,7 +693,7 @@ namespace ClaudeEnvGuard.Core.Checks
 
         public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
-            var (targetIp, useIpv4) = EnvParsers.SelectReputationTargetIp(context.ExitIp, context.ExitIpv4);
+            var (targetIp, _) = EnvParsers.SelectReputationTargetIp(context.ExitIp, context.ExitIpv4);
             if (string.IsNullOrWhiteSpace(targetIp))
             {
                 return Task.FromResult(new CheckItemResult
@@ -819,9 +707,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 });
             }
 
-            var country = !string.IsNullOrWhiteSpace(context.CountryCode)
-                ? context.CountryCode
-                : (useIpv4 ? "" : context.CloudflareLoc ?? "");
+            var country = !string.IsNullOrWhiteSpace(context.CountryCode) ? context.CountryCode : context.ProxyCheckCountryCode ?? "";
             var current = new EgressSnapshot
             {
                 ExitIp = targetIp.Trim(),
@@ -835,8 +721,7 @@ namespace ClaudeEnvGuard.Core.Checks
             cancellationToken.ThrowIfCancellationRequested();
             var canSave = IPAddress.TryParse(current.ExitIp, out _) && Regex.IsMatch(current.CountryCode, "^[A-Z]{2}$") &&
                 !EnvParsers.IsUnsupportedRegion(current.CountryCode) &&
-                new[] { context.CloudflareLoc, context.ProxyCheckCountryCode }
-                    .All(c => string.IsNullOrWhiteSpace(c) || !EnvParsers.IsUnsupportedRegion(c));
+                (string.IsNullOrWhiteSpace(context.ProxyCheckCountryCode) || !EnvParsers.IsUnsupportedRegion(context.ProxyCheckCountryCode));
             var saved = canSave && _store.SaveLast(current);
             var note = !canSave ? "地区受限或未知，未写入基准" : saved ? "已写入基准" : "基准写入失败";
             if (canSave && !saved) status = CheckStatus.Warn;
@@ -852,67 +737,6 @@ namespace ClaudeEnvGuard.Core.Checks
                 Summary = summary,
                 Detail = detail
             });
-        }
-    }
-
-    public sealed class EgressPoolStabilityCheck : IEnvCheck
-    {
-        public string Id => "egress_pool_stability";
-        public string Title => "多连接出口锁定检测（防多 IP 轮询池）";
-        public CheckCategory Category => CheckCategory.IpAndEnv;
-
-        public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
-        {
-            var observed = new List<string>();
-            using var handler = new SocketsHttpHandler
-            {
-                PooledConnectionLifetime = TimeSpan.Zero,
-                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
-            };
-            using var client = new HttpClient(handler);
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("ClaudeEnvGuard/1.3");
-
-            for (var i = 0; i < 3; i++)
-            {
-                if (i > 0)
-                    await Task.Delay(180, cancellationToken).ConfigureAwait(false);
-
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                cts.CancelAfter(TimeSpan.FromSeconds(5));
-                try
-                {
-                    using var req = new HttpRequestMessage(HttpMethod.Get, "https://claude.ai/cdn-cgi/trace");
-                    req.Headers.ConnectionClose = true;
-                    req.Headers.TryAddWithoutValidation("Cache-Control", "no-cache");
-                    using var resp = await client.SendAsync(req, cts.Token).ConfigureAwait(false);
-                    if (resp.IsSuccessStatusCode)
-                    {
-                        var body = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
-                        var trace = EnvParsers.ParseCloudflareTrace(body);
-                        if (!string.IsNullOrWhiteSpace(trace.Ip))
-                            observed.Add(trace.Ip);
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch
-                {
-                    // Single probe failure tolerated; evaluator checks sample count
-                }
-            }
-
-            var (status, summary, detail) = EnvParsers.EvaluateEgressStability(observed);
-            return new CheckItemResult
-            {
-                Id = Id,
-                Title = Title,
-                Category = Category,
-                Status = status,
-                Summary = summary,
-                Detail = detail
-            };
         }
     }
 
@@ -1021,7 +845,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     entries = EnvParsers.ParseBashWsDnsJson(json);
                 }
 
-                var expected = !string.IsNullOrWhiteSpace(context.CountryCode) ? context.CountryCode : context.CloudflareLoc;
+                var expected = !string.IsNullOrWhiteSpace(context.CountryCode) ? context.CountryCode : context.ProxyCheckCountryCode;
                 var assess = EnvParsers.AssessDnsEntries(entries, expected);
 
                 context.DnsShortSummary = assess.ShortSummary;
@@ -1186,6 +1010,13 @@ namespace ClaudeEnvGuard.Core.Checks
 
             try
             {
+                if (ProbeIsolation.IsOfficialHost(host))
+                    return new CheckItemResult
+                    {
+                        Id = Id, Title = Title, Category = Category, Status = CheckStatus.Info,
+                        Summary = "内网域名指向官方服务，自动体检已跳过",
+                        Detail = EnvParsers.FormatEvidence("InternalHost", "未查询", "官方域名仅按需检测。")
+                    };
                 var dnsTask = Dns.GetHostAddressesAsync(host);
                 var timeoutTask = Task.Delay(TimeSpan.FromSeconds(4), cancellationToken);
                 var completed = await Task.WhenAny(dnsTask, timeoutTask).ConfigureAwait(false);
@@ -1260,17 +1091,17 @@ namespace ClaudeEnvGuard.Core.Checks
 
         public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
-            var envBaseUrl = Environment.GetEnvironmentVariable("ANTHROPIC_BASE_URL")?.Trim();
+            var configured = Environment.GetEnvironmentVariable("ANTHROPIC_BASE_URL");
+            var envBaseUrl = string.IsNullOrWhiteSpace(configured) ? null : DiagnosticText.Endpoint(configured);
             var settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "settings.json");
 
-            string? rawSettings = null;
+            var parsed = new ClaudeCliConfigSummary();
             if (File.Exists(settingsPath))
             {
                 try
                 {
                     using var fs = new FileStream(settingsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                    using var sr = new StreamReader(fs);
-                    rawSettings = sr.ReadToEnd();
+                    parsed = EnvParsers.ReadClaudeSettings(fs);
                 }
                 catch (Exception ex)
                 {
@@ -1283,7 +1114,6 @@ namespace ClaudeEnvGuard.Core.Checks
                 }
             }
 
-            var parsed = EnvParsers.ParseClaudeSettingsJson(rawSettings);
             var issues = new List<string>();
 
             if (parsed.Invalid) issues.Add("settings.json 格式无效");
@@ -1361,7 +1191,7 @@ namespace ClaudeEnvGuard.Core.Checks
                         ? context.ExitIpv4
                         : (context.ExitIp != null && !context.ExitIp.Contains(':') ? context.ExitIp : null);
                     var stunSource = $"原生 RFC 5389 STUN UDP 探测 {host}:{port}（优先 stun.cloudflare.com:3478，回退 stun.l.google.com:19302）";
-                    var stunObs = $"UDP 反射 IP={mappedIp} · 代理 IPv4 出口={expectedIpv4 ?? "(未知)"} · Claude TCP 出口={context.ExitIp ?? "(未知)"} · 往返耗时={rttMs} ms";
+                    var stunObs = $"UDP 反射 IP={mappedIp} · 第三方 IPv4 出口={expectedIpv4 ?? "(未知)"} · 往返耗时={rttMs} ms";
 
                     if (string.IsNullOrWhiteSpace(expectedIpv4))
                     {
@@ -1450,76 +1280,6 @@ namespace ClaudeEnvGuard.Core.Checks
 
             var ip = EnvParsers.ParseStunMappedIpv4(result.Buffer, txId);
             return (ip, sw.ElapsedMilliseconds);
-        }
-    }
-
-    public sealed class AnthropicApiReachabilityCheck : IEnvCheck
-    {
-        public string Id => "anthropic_api";
-        public string Title => "Anthropic API 后端直达与 WAF 拦截检测";
-        public CheckCategory Category => CheckCategory.RedLine;
-
-        public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
-        {
-            Exception? lastEx = null;
-            for (int attempt = 1; attempt <= 2; attempt++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                cts.CancelAfter(TimeSpan.FromSeconds(8));
-                try
-                {
-                    var sw = Stopwatch.StartNew();
-                    using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/v1/messages");
-                    using var resp = await SharedHttp.Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
-                    sw.Stop();
-
-                    var code = (int)resp.StatusCode;
-                    var contentType = resp.Content.Headers.ContentType?.MediaType;
-                    var hasCfMitigated = resp.Headers.Contains("cf-mitigated") || resp.Headers.Contains("Cf-Mitigated");
-                    string? cfRay = resp.Headers.TryGetValues("CF-RAY", out var rays) ? rays.FirstOrDefault() : null;
-
-                    var (status, summary) = EnvParsers.EvaluateAnthropicApiResponse(code, contentType, hasCfMitigated, cfRay, sw.ElapsedMilliseconds);
-                    var apiBasis = status == CheckStatus.Ok
-                        ? "规则：无鉴权匿名 GET 返回 application/json（常见 HTTP 405）且无 cf-mitigated 头，证明请求已穿透 Cloudflare WAF 直达 Anthropic 后端，判定通过。"
-                        : status == CheckStatus.Fail
-                            ? "红线规则：返回 403 或命中 cf-mitigated 质询，说明该出口 IP 已被 Cloudflare WAF 或 Anthropic 地区策略拦截，判定高风险。"
-                            : "规则：收到非预期的 HTTP 状态码或内容类型，标为提示建议复核。";
-                    var detail = EnvParsers.FormatEvidence(
-                        "GET https://api.anthropic.com/v1/messages（不附加账号密钥）",
-                        $"HTTP {code} · Content-Type={contentType ?? "(无)"} · CF-RAY={cfRay ?? "(无)"} · cf-mitigated={hasCfMitigated} · 耗时={sw.ElapsedMilliseconds} ms",
-                        apiBasis);
-
-                    return new CheckItemResult
-                    {
-                        Id = Id,
-                        Title = Title,
-                        Category = Category,
-                        Status = status,
-                        Summary = summary,
-                        Detail = detail
-                    };
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    lastEx = ex;
-                    if (attempt < 2) await Task.Delay(450, cancellationToken).ConfigureAwait(false);
-                }
-            }
-
-            return new CheckItemResult
-            {
-                Id = Id,
-                Title = Title,
-                Category = Category,
-                Status = CheckStatus.Fail,
-                Summary = "无法连接 api.anthropic.com（Claude Code CLI 可能不可用）",
-                Detail = EnvParsers.FormatEvidence("api.anthropic.com/v1/messages", lastEx?.GetType().Name ?? "连接超时", "无法确认 API 连通性。")
-            };
         }
     }
 

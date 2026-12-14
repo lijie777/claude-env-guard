@@ -17,6 +17,7 @@ namespace ClaudeEnvGuard.Core.Checks
 {
     public sealed class DeepWebRtcCheck
     {
+        private static readonly System.Net.Http.HttpClient LocalCdp = SharedHttp.CreateClient(local: true);
         private Process? _activeBrowser;
         private int _activePort;
         private readonly object _procLock = new();
@@ -76,13 +77,14 @@ namespace ClaudeEnvGuard.Core.Checks
                 var psi = new ProcessStartInfo
                 {
                     FileName = browserExe,
-                    Arguments = $"--headless=new --disable-gpu --no-first-run --no-default-browser-check --remote-debugging-port={port} --user-data-dir=\"{tempDir}\" \"https://ipleak.net\"",
+                    Arguments = $"--headless=new --disable-background-networking --disable-sync --disable-gpu --no-first-run --no-default-browser-check --remote-debugging-port={port} --user-data-dir=\"{tempDir}\" \"https://ipleak.net\"",
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true
                 };
 
+                ProbeIsolation.RestrictChild(psi);
                 proc = Process.Start(psi);
                 if (proc == null) return Inconclusive("无法启动无头浏览器实例");
 
@@ -255,6 +257,7 @@ namespace ClaudeEnvGuard.Core.Checks
         private static async Task<IpLeakWebRtcReport> PollIpLeakResultAsync(string wsUrl, CancellationToken ct)
         {
             using var ws = new ClientWebSocket();
+            ws.Options.Proxy = null;
             await ws.ConnectAsync(new Uri(wsUrl), ct).ConfigureAwait(false);
 
             var best = new IpLeakWebRtcReport();
@@ -351,15 +354,16 @@ namespace ClaudeEnvGuard.Core.Checks
             try
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                var verJson = await SharedHttp.Client.GetStringAsync($"http://127.0.0.1:{port}/json/version", cts.Token).ConfigureAwait(false);
+                var verJson = await LocalCdp.GetStringAsync($"http://127.0.0.1:{port}/json/version", cts.Token).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(verJson);
                 if (doc.RootElement.TryGetProperty("webSocketDebuggerUrl", out var wsEl) && wsEl.ValueKind == JsonValueKind.String)
                 {
                     var browserWsUrl = wsEl.GetString();
-                    if (!string.IsNullOrWhiteSpace(browserWsUrl))
+                    if (ProbeIsolation.IsLocalDebugger(browserWsUrl, port))
                     {
                         using var ws = new ClientWebSocket();
-                        await ws.ConnectAsync(new Uri(browserWsUrl), cts.Token).ConfigureAwait(false);
+                        ws.Options.Proxy = null;
+                        await ws.ConnectAsync(new Uri(browserWsUrl!), cts.Token).ConfigureAwait(false);
                         var bytes = Encoding.UTF8.GetBytes("{\"id\":99,\"method\":\"Browser.close\"}");
                         await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, cts.Token).ConfigureAwait(false);
                         await Task.Delay(300, cts.Token).ConfigureAwait(false);
@@ -404,7 +408,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    var json = await SharedHttp.Client.GetStringAsync(endpoint, ct).ConfigureAwait(false);
+                    var json = await LocalCdp.GetStringAsync(endpoint, ct).ConfigureAwait(false);
                     using var doc = JsonDocument.Parse(json);
                     if (doc.RootElement.ValueKind == JsonValueKind.Array)
                     {
@@ -414,7 +418,7 @@ namespace ClaudeEnvGuard.Core.Checks
                             var type = item.TryGetProperty("type", out var t) ? t.GetString() : null;
                             var ws = item.TryGetProperty("webSocketDebuggerUrl", out var w) ? w.GetString() : null;
                             var url = item.TryGetProperty("url", out var u) ? u.GetString() : null;
-                            if (type == "page" && !string.IsNullOrWhiteSpace(ws))
+                            if (type == "page" && ProbeIsolation.IsLocalDebugger(ws, port))
                             {
                                 fallback ??= ws;
                                 if (url != null && url.Contains("ipleak.net", StringComparison.OrdinalIgnoreCase))
