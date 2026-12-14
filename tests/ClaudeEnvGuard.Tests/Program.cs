@@ -311,6 +311,97 @@ rules:
             var pcBad = EnvParsers.ParseProxyCheckJson("not-json", "203.0.113.15");
             Assert(!pcBad.Success, "ParseProxyCheckJson handles malformed JSON safely");
 
+            var pcIso = EnvParsers.ParseProxyCheckJson(
+                @"{""status"":""ok"",""203.0.113.16"":{""isocode"":""US"",""risk"":33,""vpn"":""no"",""proxy"":""no""}}",
+                "203.0.113.16");
+            Assert(pcIso.Success && pcIso.CountryCode == "US", "ParseProxyCheckJson extracts isocode as CountryCode");
+
+            // 18. Multi-source GeoIP consistency (broadcast IP detection)
+            var geoMatch = EnvParsers.EvaluateGeoIpConsistency("US", "US", "US");
+            Assert(geoMatch.Status == CheckStatus.Ok && geoMatch.Summary.Contains("三库完全一致"),
+                "EvaluateGeoIpConsistency marks 3-source match as Ok");
+
+            var geoBroadcast = EnvParsers.EvaluateGeoIpConsistency("US", "US", "SG");
+            Assert(geoBroadcast.Status == CheckStatus.Warn && geoBroadcast.Summary.Contains("广播"),
+                "EvaluateGeoIpConsistency warns on supported cross-country divergence");
+
+            var geoRestricted = EnvParsers.EvaluateGeoIpConsistency("US", "HK", "US");
+            Assert(geoRestricted.Status == CheckStatus.Fail && geoRestricted.Summary.Contains("受限"),
+                "EvaluateGeoIpConsistency fails when any source flags unsupported region");
+
+            var geoSingle = EnvParsers.EvaluateGeoIpConsistency("US", null, null);
+            Assert(geoSingle.Status == CheckStatus.Info, "EvaluateGeoIpConsistency returns Info when <2 sources");
+
+            // 19. Egress IP drift history & local store round-trip
+            var nowUtc = new DateTime(2026, 12, 13, 12, 0, 0, DateTimeKind.Utc);
+            var currSnap = new EgressSnapshot { ExitIp = "203.0.113.20", CountryCode = "US", RegionCity = "US / Oregon", RecordedAtUtc = nowUtc };
+            var driftFirst = EnvParsers.EvaluateIpDrift(null, currSnap);
+            Assert(driftFirst.Status == CheckStatus.Info && driftFirst.Summary.Contains("首次"),
+                "EvaluateIpDrift reports Info on first baseline record");
+
+            var driftSame = EnvParsers.EvaluateIpDrift(
+                new EgressSnapshot { ExitIp = "203.0.113.20", CountryCode = "US", RegionCity = "US / Oregon", RecordedAtUtc = nowUtc.AddHours(-3) },
+                currSnap);
+            Assert(driftSame.Status == CheckStatus.Ok, "EvaluateIpDrift marks unchanged IP as Ok");
+
+            var driftCrossFast = EnvParsers.EvaluateIpDrift(
+                new EgressSnapshot { ExitIp = "198.51.100.5", CountryCode = "JP", RegionCity = "JP / Tokyo", RecordedAtUtc = nowUtc.AddHours(-2) },
+                currSnap);
+            Assert(driftCrossFast.Status == CheckStatus.Warn && driftCrossFast.Summary.Contains("跨国漂移"),
+                "EvaluateIpDrift warns on cross-country drift within 24h");
+
+            var driftCrossOld = EnvParsers.EvaluateIpDrift(
+                new EgressSnapshot { ExitIp = "198.51.100.5", CountryCode = "JP", RegionCity = "JP / Tokyo", RecordedAtUtc = nowUtc.AddHours(-48) },
+                currSnap);
+            Assert(driftCrossOld.Status == CheckStatus.Info, "EvaluateIpDrift reports Info on cross-country change after >=24h");
+
+            var driftSameCountry = EnvParsers.EvaluateIpDrift(
+                new EgressSnapshot { ExitIp = "203.0.113.99", CountryCode = "US", RegionCity = "US / California", RecordedAtUtc = nowUtc.AddHours(-1) },
+                currSnap);
+            Assert(driftSameCountry.Status == CheckStatus.Info && driftSameCountry.Summary.Contains("同国"),
+                "EvaluateIpDrift reports Info on same-country IP change");
+
+            var tmpHistPath = Path.Combine(Path.GetTempPath(), $"ceg-hist-test-{Guid.NewGuid():N}.json");
+            try
+            {
+                var store = new EgressHistoryStore(tmpHistPath);
+                store.SaveLast(currSnap);
+                var loaded = store.LoadLast();
+                Assert(loaded != null && loaded.ExitIp == currSnap.ExitIp && loaded.CountryCode == "US",
+                    "EgressHistoryStore saves and loads snapshot cleanly");
+            }
+            finally
+            {
+                if (File.Exists(tmpHistPath)) File.Delete(tmpHistPath);
+            }
+
+            // 20. Multi-connection egress pool stability
+            var stabOk = EnvParsers.EvaluateEgressStability(new[] { "203.0.113.10", "203.0.113.10", "203.0.113.10" });
+            Assert(stabOk.Status == CheckStatus.Ok && stabOk.Summary.Contains("3 次"),
+                "EvaluateEgressStability marks 3 identical egress IPs as Ok");
+
+            var stabRotate = EnvParsers.EvaluateEgressStability(new[] { "203.0.113.10", "203.0.113.11", "203.0.113.10" });
+            Assert(stabRotate.Status == CheckStatus.Fail && stabRotate.Summary.Contains("2 个不同 IP"),
+                "EvaluateEgressStability fails on rotating multi-IP pool");
+
+            var stabV6Pool = EnvParsers.EvaluateEgressStability(new[]
+            {
+                "2602:fbf1:a6d1:e299::1",
+                "2602:fbf1:a4cb:f760::2",
+                "2602:fbf1:ab97:a14f::3"
+            });
+            Assert(stabV6Pool.Status == CheckStatus.Warn && stabV6Pool.Summary.Contains("2602:fbf1::/32"),
+                "EvaluateEgressStability warns on same-/32 IPv6 rotating pool");
+
+            var driftV6Pool = EnvParsers.EvaluateIpDrift(
+                new EgressSnapshot { ExitIp = "2602:fbf1:a6d1::1", CountryCode = "US", RegionCity = "US / CA", RecordedAtUtc = nowUtc.AddMinutes(-5) },
+                new EgressSnapshot { ExitIp = "2602:fbf1:a4cb::2", CountryCode = "US", RegionCity = "US / CA", RecordedAtUtc = nowUtc });
+            Assert(driftV6Pool.Status == CheckStatus.Info && driftV6Pool.Summary.Contains("2602:fbf1::/32"),
+                "EvaluateIpDrift recognizes same-/32 IPv6 pool without false drift alarm");
+
+            var stabShort = EnvParsers.EvaluateEgressStability(new[] { "203.0.113.10" });
+            Assert(stabShort.Status == CheckStatus.Info, "EvaluateEgressStability returns Info when <2 samples");
+
             Console.WriteLine($"\nSummary: {_passed} passed, {_failed} failed.");
             return _failed == 0 ? 0 : 1;
         }

@@ -16,6 +16,9 @@ namespace ClaudeEnvGuard.Core.Services
         private readonly IpReputationCheck _ipReputationCheck;
         private readonly ScamalyticsCheck _scamalyticsCheck;
         private readonly ProxyCheckReputationCheck _proxyCheckReputationCheck;
+        private readonly GeoIpConsistencyCheck _geoIpConsistencyCheck;
+        private readonly EgressDriftHistoryCheck _egressDriftHistoryCheck;
+        private readonly EgressPoolStabilityCheck _egressPoolStabilityCheck;
         private readonly UdpRelayHealthCheck _udpRelayCheck;
         private readonly TimezoneAlignmentCheck _timezoneCheck;
         private readonly DnsLeakCheck _dnsLeakCheck;
@@ -39,6 +42,9 @@ namespace ClaudeEnvGuard.Core.Services
             _ipReputationCheck = new IpReputationCheck();
             _scamalyticsCheck = new ScamalyticsCheck();
             _proxyCheckReputationCheck = new ProxyCheckReputationCheck();
+            _geoIpConsistencyCheck = new GeoIpConsistencyCheck();
+            _egressDriftHistoryCheck = new EgressDriftHistoryCheck();
+            _egressPoolStabilityCheck = new EgressPoolStabilityCheck();
             _udpRelayCheck = new UdpRelayHealthCheck();
             _timezoneCheck = new TimezoneAlignmentCheck();
             _dnsLeakCheck = new DnsLeakCheck();
@@ -51,6 +57,9 @@ namespace ClaudeEnvGuard.Core.Services
             all.Add(_ipReputationCheck);
             all.Add(_scamalyticsCheck);
             all.Add(_proxyCheckReputationCheck);
+            all.Add(_geoIpConsistencyCheck);
+            all.Add(_egressDriftHistoryCheck);
+            all.Add(_egressPoolStabilityCheck);
             all.Add(_udpRelayCheck);
             all.Add(_timezoneCheck);
             all.Add(_dnsLeakCheck);
@@ -120,19 +129,25 @@ namespace ClaudeEnvGuard.Core.Services
             // Phase 1: independent local + Cloudflare trace + IPv6 checks
             await Task.WhenAll(_phase1Checks.Select(RunSingleAsync)).ConfigureAwait(false);
 
-            // Phase 2: ip-api + Scamalytics + proxycheck.io + UDP STUN relay health in parallel
+            // Phase 2: ip-api + Scamalytics + proxycheck.io + egress pool stability + UDP STUN relay health in parallel
             var ipRepTask = RunSingleAsync(_ipReputationCheck);
             var scamTask = RunSingleAsync(_scamalyticsCheck);
             var proxyCheckTask = RunSingleAsync(_proxyCheckReputationCheck);
+            var poolTask = RunSingleAsync(_egressPoolStabilityCheck);
             var udpTask = RunSingleAsync(_udpRelayCheck);
 
             await ipRepTask.ConfigureAwait(false);
 
-            // Phase 3: timezone (needs ip-api offset) + DNS leak (needs expected countryCode)
+            // Phase 3a: checks needing ip-api output (timezone, DNS expected country, IP drift history)
             var tzTask = RunSingleAsync(_timezoneCheck);
             var dnsTask = RunSingleAsync(_dnsLeakCheck);
+            var driftTask = RunSingleAsync(_egressDriftHistoryCheck);
 
-            await Task.WhenAll(scamTask, proxyCheckTask, udpTask, tzTask, dnsTask).ConfigureAwait(false);
+            // Phase 3b: GeoIP cross-database consistency needs both ip-api and proxycheck.io
+            await proxyCheckTask.ConfigureAwait(false);
+            var geoIpTask = RunSingleAsync(_geoIpConsistencyCheck);
+
+            await Task.WhenAll(scamTask, poolTask, udpTask, tzTask, dnsTask, driftTask, geoIpTask).ConfigureAwait(false);
             return context;
         }
 

@@ -140,9 +140,13 @@ namespace ClaudeEnvGuard.Core.Checks
                     };
                 }
 
-                var unexpectedIps = string.IsNullOrWhiteSpace(context.ExitIp)
+                var allowedIps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (!string.IsNullOrWhiteSpace(context.ExitIp)) allowedIps.Add(context.ExitIp.Trim());
+                if (!string.IsNullOrWhiteSpace(context.ExitIpv4)) allowedIps.Add(context.ExitIpv4.Trim());
+
+                var unexpectedIps = allowedIps.Count == 0
                     ? new List<string>()
-                    : parsed.WebRtcPublicIps.Where(ip => !string.Equals(ip, context.ExitIp, StringComparison.OrdinalIgnoreCase)).ToList();
+                    : parsed.WebRtcPublicIps.Where(ip => !allowedIps.Contains(ip.Trim())).ToList();
 
                 var webrtcLeaked = unexpectedIps.Count > 0;
                 var dnsLeaked = parsed.ChinaDnsLines.Count > 0;

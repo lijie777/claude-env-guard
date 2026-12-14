@@ -756,7 +756,8 @@ namespace ClaudeEnvGuard.Core.Parsers
                     OperatorName = opName,
                     Asn = Str(ipObj, "asn"),
                     Range = Str(ipObj, "range"),
-                    Provider = Str(ipObj, "provider")
+                    Provider = Str(ipObj, "provider"),
+                    CountryCode = Str(ipObj, "isocode")
                 };
             }
             catch (Exception ex)
@@ -829,6 +830,164 @@ namespace ClaudeEnvGuard.Core.Parsers
             detailLines.Add("说明：设备数为 proxycheck.io 遥测估算值（用于识别大规模共享/公共代理），不等于机场实时在线人数；0 不代表绝对独享。");
 
             return (status, verdict, string.Join("\n", detailLines));
+        }
+
+        public static (CheckStatus Status, string Summary, string Detail) EvaluateGeoIpConsistency(
+            string? cfLoc,
+            string? ipApiCountry,
+            string? proxyCheckCountry)
+        {
+            var sources = new List<(string Name, string Code)>();
+            if (!string.IsNullOrWhiteSpace(cfLoc)) sources.Add(("Cloudflare", cfLoc.Trim().ToUpperInvariant()));
+            if (!string.IsNullOrWhiteSpace(ipApiCountry)) sources.Add(("ip-api", ipApiCountry.Trim().ToUpperInvariant()));
+            if (!string.IsNullOrWhiteSpace(proxyCheckCountry)) sources.Add(("proxycheck", proxyCheckCountry.Trim().ToUpperInvariant()));
+
+            if (sources.Count < 2)
+            {
+                var single = sources.Count == 1 ? $"{sources[0].Name}={sources[0].Code}" : "无";
+                return (CheckStatus.Info,
+                    $"可用 GeoIP 源不足 2 个（当前：{single}），跳过跨库比对",
+                    "至少需要 2 个 GeoIP 数据源返回国家码才能执行归属地一致性比对。");
+            }
+
+            var tagList = string.Join(" · ", sources.Select(s => $"{s.Name}={s.Code}"));
+            var distinct = sources.Select(s => s.Code).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var unsupportedSources = sources.Where(s => IsUnsupportedRegion(s.Code)).ToList();
+
+            if (distinct.Count == 1)
+            {
+                var code = distinct[0];
+                var label = sources.Count == 3 ? "三库完全一致" : "两库一致";
+                return (CheckStatus.Ok,
+                    $"{label} [{code}]（{tagList}）",
+                    $"参与比对数据源：{sources.Count} 个\n各库国家码：{tagList}\n结论：未发现跨国广播 IP 归属地分歧。");
+            }
+
+            if (unsupportedSources.Count > 0)
+            {
+                var badPart = string.Join("、", unsupportedSources.Select(s => $"{s.Name}={s.Code}"));
+                return (CheckStatus.Fail,
+                    $"检测到跨国广播 IP 且包含受限地区（{tagList}）",
+                    $"各库国家码：{tagList}\n命中受限地区：{badPart}\n风险说明：不同 GeoIP 数据库对该 IP 归属地结论不一致且包含 Claude 不支持地区，容易触发 403 或 KYC，建议更换原生归属一致的节点。");
+            }
+
+            return (CheckStatus.Warn,
+                $"多库归属地存在跨国分歧（{tagList}）— 疑似广播 IP",
+                $"各库国家码：{tagList}\n风险说明：该出口 IP 在不同 GeoIP 库中被判为不同国家（常见于跨国广播 IP），Anthropic 侧命中不同库时可能导致地区判定波动，建议优先使用三库一致的节点。");
+        }
+
+        public static (CheckStatus Status, string Summary, string Detail) EvaluateIpDrift(
+            EgressSnapshot? previous,
+            EgressSnapshot current,
+            string? storePath = null)
+        {
+            var currCountry = (current.CountryCode ?? "").Trim().ToUpperInvariant();
+            var currRegion = !string.IsNullOrWhiteSpace(current.RegionCity) ? current.RegionCity : (string.IsNullOrWhiteSpace(currCountry) ? "未知地区" : currCountry);
+            var pathNote = !string.IsNullOrWhiteSpace(storePath) ? $"\n历史记录文件：{storePath}" : "";
+
+            if (previous == null || string.IsNullOrWhiteSpace(previous.ExitIp))
+            {
+                return (CheckStatus.Info,
+                    $"首次记录基准出口：{current.ExitIp}（{currRegion}），下次体检起自动监测漂移",
+                    $"当前基准 IP：{current.ExitIp}\n当前地区：{currRegion}{pathNote}");
+            }
+
+            var prevCountry = (previous.CountryCode ?? "").Trim().ToUpperInvariant();
+            var prevRegion = !string.IsNullOrWhiteSpace(previous.RegionCity) ? previous.RegionCity : (string.IsNullOrWhiteSpace(prevCountry) ? "未知地区" : prevCountry);
+            var elapsed = current.RecordedAtUtc - previous.RecordedAtUtc;
+            if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
+            var elapsedText = FormatElapsedChinese(elapsed);
+
+            if (string.Equals(previous.ExitIp.Trim(), current.ExitIp.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return (CheckStatus.Ok,
+                    $"出口 IP 稳定未变：{current.ExitIp}（{currRegion} · 距上次 {elapsedText}）",
+                    $"上次记录：{previous.ExitIp}（{prevRegion}，{previous.RecordedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}）\n当前出口：{current.ExitIp}（{currRegion}）{pathNote}");
+            }
+
+            var prevPrefix32 = GetIpv6Prefix32(previous.ExitIp);
+            var currPrefix32 = GetIpv6Prefix32(current.ExitIp);
+            if (!string.IsNullOrWhiteSpace(prevPrefix32)
+                && string.Equals(prevPrefix32, currPrefix32, StringComparison.OrdinalIgnoreCase))
+            {
+                return (CheckStatus.Info,
+                    $"出口仍在同一 IPv6 动态池（{currPrefix32} · {currRegion} · 距上次 {elapsedText}）",
+                    $"上次记录：{previous.ExitIp}（{prevRegion}，{previous.RecordedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}）\n当前出口：{current.ExitIp}（{currRegion}）\n说明：该节点服务端对 IPv6 出口采用同 /32 池动态分配。{pathNote}");
+            }
+
+            var isCrossCountry = !string.IsNullOrWhiteSpace(prevCountry)
+                                 && !string.IsNullOrWhiteSpace(currCountry)
+                                 && !string.Equals(prevCountry, currCountry, StringComparison.OrdinalIgnoreCase);
+
+            if (isCrossCountry)
+            {
+                var status = elapsed.TotalHours < 24 ? CheckStatus.Warn : CheckStatus.Info;
+                var prefix = elapsed.TotalHours < 24
+                    ? $"24 小时内发生跨国漂移（距上次 {elapsedText}）"
+                    : $"出口已跨国变更（距上次 {elapsedText}）";
+                return (status,
+                    $"{prefix}：{prevCountry} ({previous.ExitIp}) → {currCountry} ({current.ExitIp})",
+                    $"上次记录：{previous.ExitIp}（{prevRegion}，{previous.RecordedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}）\n当前出口：{current.ExitIp}（{currRegion}）\n提示：短时间高频跨国切换出口 IP 容易触发 Claude 风控/人机验证；若非主动换区，请检查 Clash 节点是否被切走。{pathNote}");
+            }
+
+            return (CheckStatus.Info,
+                $"同国更换出口 IP（{currCountry} · 距上次 {elapsedText}）：{previous.ExitIp} → {current.ExitIp}",
+                $"上次记录：{previous.ExitIp}（{prevRegion}，{previous.RecordedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}）\n当前出口：{current.ExitIp}（{currRegion}）\n说明：出口仍在同一国家，可能是机场更换了落地 IP 或你手动切换了同区节点。{pathNote}");
+        }
+
+        private static string FormatElapsedChinese(TimeSpan elapsed)
+        {
+            if (elapsed.TotalMinutes < 1) return "不足 1 分钟";
+            if (elapsed.TotalHours < 1) return $"{(int)elapsed.TotalMinutes} 分钟";
+            if (elapsed.TotalDays < 1) return $"{elapsed.TotalHours:F1} 小时";
+            return $"{elapsed.TotalDays:F1} 天";
+        }
+
+        public static (CheckStatus Status, string Summary, string Detail) EvaluateEgressStability(
+            IReadOnlyList<string> observedIps)
+        {
+            var valid = (observedIps ?? Array.Empty<string>())
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s.Trim())
+                .ToList();
+
+            if (valid.Count < 2)
+            {
+                return (CheckStatus.Info,
+                    $"有效独立连接样本不足（仅 {valid.Count} 次），跳过出口锁定判定",
+                    "需要至少 2 次独立连接返回出口 IP 才能检测是否存在多 IP 轮询/负载均衡出口。");
+            }
+
+            var distinct = valid.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (distinct.Count == 1)
+            {
+                return (CheckStatus.Ok,
+                    $"连续 {valid.Count} 次独立连接均锁定同一出口 IP（{distinct[0]}）",
+                    $"探测目标：https://claude.ai/cdn-cgi/trace（关闭连接复用，逐次新建 TCP 连接）\n样本序列：{string.Join(" → ", valid)}\n结论：当前 Claude 链路出口稳定，未发现多 IP 轮询池行为。");
+            }
+
+            var v6Prefixes = distinct.Select(GetIpv6Prefix32).ToList();
+            if (v6Prefixes.All(p => !string.IsNullOrWhiteSpace(p))
+                && v6Prefixes.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1)
+            {
+                var prefix = v6Prefixes[0]!;
+                return (CheckStatus.Warn,
+                    $"检测到服务端 IPv6 池动态轮换（{prefix} · {valid.Count} 次连接出现 {distinct.Count} 个不同 IPv6）",
+                    $"探测目标：https://claude.ai/cdn-cgi/trace（关闭连接复用）\n样本序列：{string.Join(" → ", valid)}\n说明：远端代理服务器对双栈目标（如 claude.ai）按连接随机分配同 /32 网段 IPv6（常见于机场 IPv6 池）。虽然仍在同一地区网段，但高频变动可能让 Cloudflare 验证失效或增加风控权重，建议优先选择固定单 IPv4 出口节点。");
+            }
+
+            return (CheckStatus.Fail,
+                $"检测到多 IP 轮询/负载均衡出口（{valid.Count} 次连接出现 {distinct.Count} 个不同 IP）",
+                $"探测目标：https://claude.ai/cdn-cgi/trace（关闭连接复用）\n样本序列：{string.Join(" → ", valid)}\n不同出口 IP：{string.Join("、", distinct)}\n风险说明：同一节点每次新连接随机切换出口 IP，会导致单次对话期间 IP 频繁跳动，极易触发 Cloudflare 验证或账号风控，建议立即更换为单出口固定节点。");
+        }
+
+        public static string? GetIpv6Prefix32(string? ip)
+        {
+            if (string.IsNullOrWhiteSpace(ip)) return null;
+            if (!IPAddress.TryParse(ip.Trim(), out var addr) || addr.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+                return null;
+            var b = addr.GetAddressBytes();
+            return $"{(b[0] << 8) | b[1]:x}:{(b[2] << 8) | b[3]:x}::/32";
         }
     }
 }

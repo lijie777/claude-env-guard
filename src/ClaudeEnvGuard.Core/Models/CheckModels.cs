@@ -48,6 +48,7 @@ namespace ClaudeEnvGuard.Core.Models
     public sealed class EnvContext
     {
         public string? ExitIp { get; set; }
+        public string? ExitIpv4 { get; set; }
         public string? CloudflareLoc { get; set; }
         public string? CloudflareColo { get; set; }
         public string? CountryCode { get; set; }
@@ -56,6 +57,7 @@ namespace ClaudeEnvGuard.Core.Models
         public string? IanaTimezone { get; set; }
         public int? TargetUtcOffsetSeconds { get; set; }
         public int? ScamalyticsScore { get; set; }
+        public string? ProxyCheckCountryCode { get; set; }
         public string? DnsShortSummary { get; set; }
         public List<string> ActivePhysicalAdapters { get; } = new();
     }
@@ -159,5 +161,14 @@ namespace ClaudeEnvGuard.Core.Models
         public string? Asn { get; init; }
         public string? Range { get; init; }
         public string? Provider { get; init; }
+        public string? CountryCode { get; init; }
+    }
+
+    public sealed class EgressSnapshot
+    {
+        public string ExitIp { get; set; } = "";
+        public string CountryCode { get; set; } = "";
+        public string RegionCity { get; set; } = "";
+        public DateTime RecordedAtUtc { get; set; }
     }
 }

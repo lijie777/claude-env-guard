@@ -56,7 +56,7 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 
 - **Zero-Dependency Native Single File**: Built on `.NET 5.0-windows` WPF with **zero third-party NuGet packages** and a custom 7-size multi-resolution icon. Available as a tiny **~400 KB** framework-dependent `.exe` or a **~144 MB** self-contained `.exe` requiring no .NET runtime installation.
 - **Two-Tier Inspection**:
-  - **Automatic Quick Scan (16 concurrent checks, ~5–12s)**: Runs on startup with progressive per-card updates and built-in cold-start retry handling.
+  - **Automatic Quick Scan (19 concurrent checks, ~5–14s)**: Runs on startup with progressive per-card updates and built-in cold-start retry handling.
   - **On-Demand Deep Browser Check (~10–12s)**: Launches your local Chrome or Edge in `--headless=new` mode using native `ClientWebSocket` CDP (no Playwright or Electron bundle), inspects live WebRTC, DNS, browser IPv6 probes on `https://ipleak.net`, and live `Intl` timezone/languages, then cleanly shuts down via `Browser.close` with zero temp directory leftovers.
 - **Safe, Reversible One-Click Fixes**: Starts with standard user privileges (no annoying UAC prompt on launch). Elevates on demand (`runas`) only when you click an admin fix, with strict system whitelists for timezone IDs and network adapter names.
 - **Red-Line Gated Quick Launch**: Modern dark dashboard grouped into *Red-Line Leak Prevention*, *IP Reputation & Environment Consistency*, and *Local Compatibility*. Once quick checks finish with **0 high-risk failures**, the top bar unlocks emerald-green **Open claude.ai** and **Launch Claude Code CLI** buttons (automatically locked whenever a red-line failure is detected).
@@ -65,7 +65,7 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 
 ## Check Matrix & Evaluation Criteria
 
-### 1. Automatic Quick Scan (16 Checks)
+### 1. Automatic Quick Scan (19 Checks)
 
 | Category | Check | Method | Pass / Warn / Fail Criteria |
 | :--- | :--- | :--- | :--- |
@@ -79,6 +79,9 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 | **IP & Env** | **IP Geolocation, ASN Type & Proxy Flag** | Queries `ip-api.com` (with retry) for country/city, ASN, `hosting`, `mobile`, `proxy` | `proxy=true` → `FAIL`; `hosting=true` → `INFO`; residential/mobile → `OK` |
 | **IP & Env** | **Scamalytics Fraud Score** | Extracts `Fraud Score` from `https://scamalytics.com/ip/{ip}` | `<= 25` → `OK`; `26–60` → `WARN`; `> 60` → `FAIL`; rate-limited → `INFO` |
 | **IP & Env** | **Multi-Source Proxy/VPN & Shared Device Estimate (`proxycheck.io`)** | Queries keyless `proxycheck.io` v2 (`vpn=3&asn=1&risk=2`) for independent `vpn`/`proxy` flags, risk score, operator, and `devices` estimate | `vpn=yes`/`proxy=yes` or `risk >= 67` → `FAIL`; single-IP device estimate `>= 20` or `risk 50–66` → `WARN`; otherwise → `OK`; quota/timeout → `INFO` (*telemetry estimate, not live proxy user count*) |
+| **IP & Env** | **Multi-DB GeoIP Consistency (Broadcast IP Check)** | Zero-extra-request cross-check of country codes across Cloudflare `loc`, `ip-api`, and `proxycheck.io` | All match → `OK`; cross-country divergence (likely broadcast IP) → `WARN`; any source reports unsupported region → `FAIL` |
+| **IP & Env** | **Local Egress IP Drift History** | Compares current egress against `%LOCALAPPDATA%\ClaudeEnvGuard\egress-history.json` baseline | Unchanged → `OK`; same-country or same-`/32` IPv6 pool rotation → `INFO`; cross-country drift within 24h → `WARN` |
+| **IP & Env** | **Multi-Connection Egress Lock (Rotating Pool Check)** | Opens 3 fresh `Connection: close` TCP connections to `claude.ai/cdn-cgi/trace` to detect rotating exit pools | All 3 lock to same IP → `OK`; same-`/32` server IPv6 pool rotation → `WARN`; rotating IPv4 / multi-prefix pool → `FAIL` |
 | **IP & Env** | **System vs. Node Timezone Alignment** | Compares local UTC offset (DST-aware) against egress node `offset` | `0h` delta → `OK`; mismatch → `WARN` (with one-click sync) |
 | **IP & Env** | **Multi-Client Egress Consistency** | Checks `HKCU\...\Internet Settings\ProxyEnable` and `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` | All disabled/unset → `OK`; active system proxy or proxy env vars → `WARN` |
 | **IP & Env** | **Chrome DoH, Language, Location & Proxy** | Read-only parse of Chrome `Local State` & `Default\Preferences` | No domestic DoH, no conflicting proxy, English primary language (`en-*`), and no `claude.ai`/`anthropic.com` geolocation allow → `OK`; otherwise → `WARN` |
@@ -128,7 +131,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# Run unit tests (64 offline assertions)
+# Run unit tests (80 offline assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Launch WPF GUI
@@ -223,15 +226,15 @@ claude-env-guard/
 │   ├── ClaudeEnvGuard.Core/                              # Core library (UI-free, unit-testable)
 │   │   ├── Models/                                       # CheckModels, AppSettings
 │   │   ├── Parsers/                                      # Pure parsers & RFC 5389 STUN decoder
-│   │   ├── Checks/                                       # 16 quick checks + CDP DeepWebRtcCheck
+│   │   ├── Checks/                                       # 19 quick checks + CDP DeepWebRtcCheck
 │   │   ├── Fixes/                                        # Whitelisted fixes & Claude launchers
-│   │   └── Services/                                     # Concurrent orchestrator & text reporter
+│   │   └── Services/                                     # Concurrent orchestrator, drift store & reporter
 │   └── ClaudeEnvGuard/                                   # WPF desktop app (MVVM)
 │       ├── Assets/app.ico                                # 7-size multi-resolution icon
 │       ├── Styles/Theme.xaml                             # Slate Dark UI theme
 │       ├── ViewModels/                                   # Commands, item & main ViewModels
 │       └── Views/                                        # MainWindow.xaml / .cs
-└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (64 unit + live E2E)
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (80 unit + live E2E)
 ```
 
 ---
@@ -239,7 +242,7 @@ claude-env-guard/
 ## Running Tests
 
 ```powershell
-# Offline unit tests (64 assertions)
+# Offline unit tests (80 assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Live end-to-end verification (hits live network endpoints + local headless Chrome)

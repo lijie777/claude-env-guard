@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ClaudeEnvGuard.Core.Models;
 using ClaudeEnvGuard.Core.Parsers;
+using ClaudeEnvGuard.Core.Services;
 using Microsoft.Win32;
 
 namespace ClaudeEnvGuard.Core.Checks
@@ -279,6 +280,27 @@ namespace ClaudeEnvGuard.Core.Checks
                     };
                 }
 
+                if (!trace.Ip.Contains(':'))
+                {
+                    context.ExitIpv4 = trace.Ip;
+                }
+                else
+                {
+                    // Dual-stack proxy node connected to claude.ai over IPv6; also capture its IPv4 exit for IPv4 STUN/WebRTC matching
+                    try
+                    {
+                        var ip4Json = await SharedHttp.GetStringWithRetryAsync(
+                            "https://api.ipify.org?format=json",
+                            TimeSpan.FromSeconds(4),
+                            maxAttempts: 1,
+                            cancellationToken).ConfigureAwait(false);
+                        using var ip4Doc = JsonDocument.Parse(ip4Json);
+                        if (ip4Doc.RootElement.TryGetProperty("ip", out var ip4El))
+                            context.ExitIpv4 = ip4El.GetString();
+                    }
+                    catch { }
+                }
+
                 if (EnvParsers.IsUnsupportedRegion(trace.Loc))
                 {
                     return new CheckItemResult
@@ -317,7 +339,13 @@ namespace ClaudeEnvGuard.Core.Checks
                         maxAttempts: 1,
                         cancellationToken).ConfigureAwait(false);
                     using var doc = JsonDocument.Parse(ipJson);
-                    if (doc.RootElement.TryGetProperty("ip", out var ipEl)) context.ExitIp = ipEl.GetString();
+                    if (doc.RootElement.TryGetProperty("ip", out var ipEl))
+                    {
+                        var fallbackIp = ipEl.GetString();
+                        context.ExitIp = fallbackIp;
+                        if (!string.IsNullOrWhiteSpace(fallbackIp) && !fallbackIp.Contains(':'))
+                            context.ExitIpv4 = fallbackIp;
+                    }
                 }
                 catch { }
 
@@ -558,6 +586,8 @@ namespace ClaudeEnvGuard.Core.Checks
                 var url = $"https://proxycheck.io/v2/{Uri.EscapeDataString(context.ExitIp)}?vpn=3&asn=1&risk=2";
                 var json = await SharedHttp.GetStringWithRetryAsync(url, TimeSpan.FromSeconds(8), maxAttempts: 2, cancellationToken).ConfigureAwait(false);
                 var parsed = EnvParsers.ParseProxyCheckJson(json, context.ExitIp);
+                if (parsed.Success && !string.IsNullOrWhiteSpace(parsed.CountryCode))
+                    context.ProxyCheckCountryCode = parsed.CountryCode;
                 var (status, summary, detail) = EnvParsers.EvaluateProxyCheck(parsed, context.ExitIp);
 
                 return new CheckItemResult
@@ -582,6 +612,152 @@ namespace ClaudeEnvGuard.Core.Checks
                     Detail = ex.Message
                 };
             }
+        }
+    }
+
+    public sealed class GeoIpConsistencyCheck : IEnvCheck
+    {
+        public string Id => "geoip_consistency";
+        public string Title => "多库 GeoIP 归属地一致性（防广播/假地区 IP）";
+        public CheckCategory Category => CheckCategory.IpAndEnv;
+
+        public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
+        {
+            var (status, summary, detail) = EnvParsers.EvaluateGeoIpConsistency(
+                context.CloudflareLoc,
+                context.CountryCode,
+                context.ProxyCheckCountryCode);
+
+            return Task.FromResult(new CheckItemResult
+            {
+                Id = Id,
+                Title = Title,
+                Category = Category,
+                Status = status,
+                Summary = summary,
+                Detail = detail
+            });
+        }
+    }
+
+    public sealed class EgressDriftHistoryCheck : IEnvCheck
+    {
+        private readonly EgressHistoryStore _store;
+
+        public EgressDriftHistoryCheck(EgressHistoryStore? store = null)
+        {
+            _store = store ?? new EgressHistoryStore();
+        }
+
+        public string Id => "ip_drift_history";
+        public string Title => "出口 IP 历史漂移监测（本机记录）";
+        public CheckCategory Category => CheckCategory.IpAndEnv;
+
+        public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(context.ExitIp))
+            {
+                return Task.FromResult(new CheckItemResult
+                {
+                    Id = Id,
+                    Title = Title,
+                    Category = Category,
+                    Status = CheckStatus.Info,
+                    Summary = "未获取到出口 IP，跳过历史漂移比对",
+                    Detail = ""
+                });
+            }
+
+            var country = !string.IsNullOrWhiteSpace(context.CountryCode)
+                ? context.CountryCode
+                : (context.CloudflareLoc ?? "");
+            var current = new EgressSnapshot
+            {
+                ExitIp = context.ExitIp.Trim(),
+                CountryCode = country.Trim().ToUpperInvariant(),
+                RegionCity = !string.IsNullOrWhiteSpace(context.RegionCity) ? context.RegionCity : country.Trim().ToUpperInvariant(),
+                RecordedAtUtc = DateTime.UtcNow
+            };
+
+            var previous = _store.LoadLast();
+            var (status, summary, detail) = EnvParsers.EvaluateIpDrift(previous, current, _store.FilePath);
+
+            // Persist valid supported egress as baseline so an accidental jump to an unsupported region doesn't erase the last good baseline
+            if (!EnvParsers.IsUnsupportedRegion(current.CountryCode))
+            {
+                _store.SaveLast(current);
+            }
+
+            return Task.FromResult(new CheckItemResult
+            {
+                Id = Id,
+                Title = Title,
+                Category = Category,
+                Status = status,
+                Summary = summary,
+                Detail = detail
+            });
+        }
+    }
+
+    public sealed class EgressPoolStabilityCheck : IEnvCheck
+    {
+        public string Id => "egress_pool_stability";
+        public string Title => "多连接出口锁定检测（防多 IP 轮询池）";
+        public CheckCategory Category => CheckCategory.IpAndEnv;
+
+        public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
+        {
+            var observed = new List<string>();
+            using var handler = new SocketsHttpHandler
+            {
+                PooledConnectionLifetime = TimeSpan.Zero,
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+            };
+            using var client = new HttpClient(handler);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("ClaudeEnvGuard/1.3");
+
+            for (var i = 0; i < 3; i++)
+            {
+                if (i > 0)
+                    await Task.Delay(180, cancellationToken).ConfigureAwait(false);
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(5));
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, "https://claude.ai/cdn-cgi/trace");
+                    req.Headers.ConnectionClose = true;
+                    req.Headers.TryAddWithoutValidation("Cache-Control", "no-cache");
+                    using var resp = await client.SendAsync(req, cts.Token).ConfigureAwait(false);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        var body = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+                        var trace = EnvParsers.ParseCloudflareTrace(body);
+                        if (!string.IsNullOrWhiteSpace(trace.Ip))
+                            observed.Add(trace.Ip);
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Single probe failure tolerated; evaluator checks sample count
+                }
+            }
+
+            var (status, summary, detail) = EnvParsers.EvaluateEgressStability(observed);
+            return new CheckItemResult
+            {
+                Id = Id,
+                Title = Title,
+                Category = Category,
+                Status = status,
+                Summary = summary,
+                Detail = detail
+            };
         }
     }
 
@@ -987,10 +1163,13 @@ namespace ClaudeEnvGuard.Core.Checks
                         continue;
                     }
 
-                    var detail = $"探测服务器：{host}:{port}\nUDP 反射出口 IP：{mappedIp}\nTCP 代理出口 IP：{context.ExitIp ?? "(未知)"}\nUDP 往返耗时：{rttMs} ms";
+                    var expectedIpv4 = !string.IsNullOrWhiteSpace(context.ExitIpv4)
+                        ? context.ExitIpv4
+                        : (context.ExitIp != null && !context.ExitIp.Contains(':') ? context.ExitIp : null);
+                    var detail = $"探测服务器：{host}:{port}\nUDP 反射出口 IP：{mappedIp}\n代理 IPv4 出口：{expectedIpv4 ?? "(未知)"}\nClaude TCP 出口：{context.ExitIp ?? "(未知)"}\nUDP 往返耗时：{rttMs} ms";
 
-                    if (!string.IsNullOrWhiteSpace(context.ExitIp)
-                        && !string.Equals(mappedIp, context.ExitIp, StringComparison.OrdinalIgnoreCase))
+                    if (!string.IsNullOrWhiteSpace(expectedIpv4)
+                        && !string.Equals(mappedIp, expectedIpv4, StringComparison.OrdinalIgnoreCase))
                     {
                         return new CheckItemResult
                         {
@@ -998,7 +1177,7 @@ namespace ClaudeEnvGuard.Core.Checks
                             Title = Title,
                             Category = Category,
                             Status = CheckStatus.Fail,
-                            Summary = $"UDP 出口 ({mappedIp}) 与代理 TCP 出口 ({context.ExitIp}) 不一致，存在 UDP 泄露风险！",
+                            Summary = $"UDP 出口 ({mappedIp}) 与代理 IPv4 出口 ({expectedIpv4}) 不一致，存在 UDP 泄露风险！",
                             Detail = detail + "\n提示：请检查代理节点是否开启 UDP 转发，以及 Clash TUN 严格路由是否生效。"
                         };
                     }
