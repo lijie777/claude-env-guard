@@ -420,7 +420,8 @@ namespace ClaudeEnvGuard.Core.Checks
 
         public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
-            if (string.IsNullOrWhiteSpace(context.ExitIp))
+            var (targetIp, usedDualStackV4) = EnvParsers.SelectReputationTargetIp(context.ExitIp, context.ExitIpv4);
+            if (string.IsNullOrWhiteSpace(targetIp))
             {
                 return new CheckItemResult
                 {
@@ -435,7 +436,7 @@ namespace ClaudeEnvGuard.Core.Checks
 
             try
             {
-                var url = $"http://ip-api.com/json/{context.ExitIp}?fields=status,country,countryCode,regionName,city,timezone,offset,isp,org,as,mobile,proxy,hosting,query";
+                var url = $"http://ip-api.com/json/{targetIp}?fields=status,country,countryCode,regionName,city,timezone,offset,isp,org,as,mobile,proxy,hosting,query";
                 var json = await SharedHttp.GetStringWithRetryAsync(url, TimeSpan.FromSeconds(7), maxAttempts: 2, cancellationToken).ConfigureAwait(false);
                 var data = EnvParsers.ParseIpApiJson(json);
                 if (!data.Success)
@@ -459,8 +460,10 @@ namespace ClaudeEnvGuard.Core.Checks
 
                 var typeStr = data.Hosting ? "机房 (Hosting)" : (data.Mobile ? "移动网络" : "住宅 / ISP");
                 var proxyStr = data.Proxy ? "是（高风险）" : "否";
-                var summary = $"{data.Country} · {data.RegionName} · {data.City} | 类型={typeStr} | Proxy={proxyStr}";
-                var detail = $"IP：{context.ExitIp}\nASN：{data.As}\nISP：{data.Isp}\n时区：{data.Timezone}\nHosting：{data.Hosting}，Proxy：{data.Proxy}，Mobile：{data.Mobile}";
+                var dualTag = usedDualStackV4 ? $" [双栈核验 IPv4: {targetIp}]" : "";
+                var summary = $"{data.Country} · {data.RegionName} · {data.City} | 类型={typeStr} | Proxy={proxyStr}{dualTag}";
+                var detail = (usedDualStackV4 ? $"核验 IPv4：{targetIp}\nClaude 实际 IPv6：{context.ExitIp}\n" : $"IP：{targetIp}\n")
+                             + $"ASN：{data.As}\nISP：{data.Isp}\n时区：{data.Timezone}\nHosting：{data.Hosting}，Proxy：{data.Proxy}，Mobile：{data.Mobile}";
 
                 var status = data.Proxy ? CheckStatus.Fail : (data.Hosting ? CheckStatus.Info : CheckStatus.Ok);
                 return new CheckItemResult
@@ -496,7 +499,8 @@ namespace ClaudeEnvGuard.Core.Checks
 
         public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
-            if (string.IsNullOrWhiteSpace(context.ExitIp))
+            var (targetIp, usedDualStackV4) = EnvParsers.SelectReputationTargetIp(context.ExitIp, context.ExitIpv4);
+            if (string.IsNullOrWhiteSpace(targetIp))
             {
                 return new CheckItemResult
                 {
@@ -513,7 +517,7 @@ namespace ClaudeEnvGuard.Core.Checks
             cts.CancelAfter(TimeSpan.FromSeconds(10));
             try
             {
-                var html = await SharedHttp.Client.GetStringAsync($"https://scamalytics.com/ip/{context.ExitIp}", cts.Token).ConfigureAwait(false);
+                var html = await SharedHttp.Client.GetStringAsync($"https://scamalytics.com/ip/{targetIp}", cts.Token).ConfigureAwait(false);
                 var score = EnvParsers.ParseScamalyticsScore(html);
                 if (score == null)
                 {
@@ -524,7 +528,7 @@ namespace ClaudeEnvGuard.Core.Checks
                         Category = Category,
                         Status = CheckStatus.Info,
                         Summary = "未能解析分数（可能触发页面限流，可稍后重试）",
-                        Detail = $"URL: https://scamalytics.com/ip/{context.ExitIp}"
+                        Detail = $"URL: https://scamalytics.com/ip/{targetIp}"
                     };
                 }
 
@@ -534,6 +538,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     : score.Value <= 60
                         ? (CheckStatus.Warn, "中等风险")
                         : (CheckStatus.Fail, "高风险，建议换节点");
+                var dualTag = usedDualStackV4 ? $" [IPv4: {targetIp}]" : "";
 
                 return new CheckItemResult
                 {
@@ -541,8 +546,10 @@ namespace ClaudeEnvGuard.Core.Checks
                     Title = Title,
                     Category = Category,
                     Status = status,
-                    Summary = $"{score.Value} / 100（{level}）",
-                    Detail = $"查询页面：https://scamalytics.com/ip/{context.ExitIp}\n参考区间：0~25 低风险，26~60 中等，>60 高风险。"
+                    Summary = $"{score.Value} / 100（{level}）{dualTag}",
+                    Detail = $"查询页面：https://scamalytics.com/ip/{targetIp}\n"
+                             + (usedDualStackV4 ? $"说明：当前节点双栈访问 claude.ai 走 IPv6（{context.ExitIp}），已自动复查节点真实 IPv4 防止随机 IPv6 掩盖历史评分。\n" : "")
+                             + "参考区间：0~25 低风险，26~60 中等，>60 高风险。"
                 };
             }
             catch (Exception ex)
@@ -568,7 +575,8 @@ namespace ClaudeEnvGuard.Core.Checks
 
         public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
-            if (string.IsNullOrWhiteSpace(context.ExitIp))
+            var (targetIp, usedDualStackV4) = EnvParsers.SelectReputationTargetIp(context.ExitIp, context.ExitIpv4);
+            if (string.IsNullOrWhiteSpace(targetIp))
             {
                 return new CheckItemResult
                 {
@@ -583,12 +591,17 @@ namespace ClaudeEnvGuard.Core.Checks
 
             try
             {
-                var url = $"https://proxycheck.io/v2/{Uri.EscapeDataString(context.ExitIp)}?vpn=3&asn=1&risk=2";
+                var url = $"https://proxycheck.io/v2/{Uri.EscapeDataString(targetIp)}?vpn=3&asn=1&risk=2";
                 var json = await SharedHttp.GetStringWithRetryAsync(url, TimeSpan.FromSeconds(8), maxAttempts: 2, cancellationToken).ConfigureAwait(false);
-                var parsed = EnvParsers.ParseProxyCheckJson(json, context.ExitIp);
+                var parsed = EnvParsers.ParseProxyCheckJson(json, targetIp);
                 if (parsed.Success && !string.IsNullOrWhiteSpace(parsed.CountryCode))
                     context.ProxyCheckCountryCode = parsed.CountryCode;
-                var (status, summary, detail) = EnvParsers.EvaluateProxyCheck(parsed, context.ExitIp);
+                var (status, summary, detail) = EnvParsers.EvaluateProxyCheck(parsed, targetIp);
+                if (usedDualStackV4)
+                {
+                    summary += $" [IPv4: {targetIp}]";
+                    detail = $"双栈说明：已自动复查节点 IPv4（{targetIp}），避免随机 IPv6（{context.ExitIp}）掩盖真实信誉。\n" + detail;
+                }
 
                 return new CheckItemResult
                 {
@@ -655,7 +668,8 @@ namespace ClaudeEnvGuard.Core.Checks
 
         public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
-            if (string.IsNullOrWhiteSpace(context.ExitIp))
+            var (targetIp, _) = EnvParsers.SelectReputationTargetIp(context.ExitIp, context.ExitIpv4);
+            if (string.IsNullOrWhiteSpace(targetIp))
             {
                 return Task.FromResult(new CheckItemResult
                 {
@@ -673,7 +687,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 : (context.CloudflareLoc ?? "");
             var current = new EgressSnapshot
             {
-                ExitIp = context.ExitIp.Trim(),
+                ExitIp = targetIp.Trim(),
                 CountryCode = country.Trim().ToUpperInvariant(),
                 RegionCity = !string.IsNullOrWhiteSpace(context.RegionCity) ? context.RegionCity : country.Trim().ToUpperInvariant(),
                 RecordedAtUtc = DateTime.UtcNow

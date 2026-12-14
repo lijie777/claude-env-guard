@@ -76,7 +76,7 @@
 | **红线防泄露** | **TUN 虚拟网卡与 Clash 严格路由** | 检查活跃 TUN 网卡（`Meta/Mihomo/Clash/Wintun`）与 `clash-verge.yaml` 中的 `tun.strict-route` | TUN 活跃且 `strict-route: true` → `通过`；未开严格路由或未检测到 TUN → `提示` |
 | **红线防泄露** | **Clash DNS 与硬熔断配置深度审计** | 解析 `clash-verge.yaml` 校验 `dns.ipv6`、`respect-rules`、`nameserver` 防 `#自动选择`/国内 DNS 误配，以及 `Claude-US` 熔断组纯净度 | 配置合规且 `Claude-US` 仅含美国节点与 `REJECT` → `通过`；DNS 项欠缺 → `提示`；`Claude-US` 混入非美/`DIRECT` → `高风险` |
 | **红线防泄露** | **Windows 多宿主 DNS 防并发策略** | 读取 `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | 值为 `1` → `通过`；未配置或为 `0` → `提示` |
-| **IP 与环境** | **IP 归属、类型与 Proxy 标记** | 查询 `ip-api.com` 获取国家/城市、ASN、`hosting`/`mobile`/`proxy` 标记 | `proxy=true` → `高风险`；`hosting=true` → `信息`（提示机房属性）；住宅/移动 → `通过` |
+| **IP 与环境** | **IP 归属、类型与 Proxy 标记** | 查询 `ip-api.com` 获取国家/城市、ASN、`hosting`/`mobile`/`proxy` 标记（双栈 IPv6 节点自动复查 `ExitIpv4` 防洗白） | `proxy=true` → `高风险`；`hosting=true` → `信息`（提示机房属性）；住宅/移动 → `通过` |
 | **IP 与环境** | **Scamalytics IP 欺诈分** | 请求 `https://scamalytics.com/ip/{ip}` 提取 `Fraud Score` | `<= 25` → `通过`；`26~60` → `提示`；`> 60` → `高风险`；限流/超时 → `信息` |
 | **IP 与环境** | **多源代理/VPN 标记与共享设备估算（proxycheck.io）** | 调用免 Key `proxycheck.io` v2（`vpn=3&asn=1&risk=2`）交叉核验 `VPN`/`Proxy` 标记、风险分与 `devices` 估算设备数 | `VPN=是`/`Proxy=是` 或风险分 `>= 67` → `高风险`；单 IP 估算设备 `>= 20` 或风险分 `50~66` → `提示`；其余 → `通过`；限额/超时 → `信息`（遥测估算值不等于机场实时在线人数） |
 | **IP 与环境** | **多库 GeoIP 归属地一致性（防广播/假地区 IP）** | 零额外请求交叉比对 `Cloudflare loc`、`ip-api countryCode`、`proxycheck.io isocode` 三库国家码 | 三库/两库一致 → `通过`；出现跨国分歧（疑似广播 IP）→ `提示`；任一库命中不支持地区 → `高风险` |
@@ -131,7 +131,7 @@
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# 运行单元测试（80 项断言）
+# 运行单元测试（83 项断言）
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # 直接启动 GUI
@@ -256,7 +256,7 @@ claude-env-guard/
 │       └── Views/
 │           └── MainWindow.xaml / MainWindow.xaml.cs      # 主窗口界面
 └── tests/
-    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（80 项离线单测 + 实机烟雾测）
+    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（83 项离线单测 + 实机烟雾测）
         └── Program.cs
 ```
 
@@ -264,7 +264,7 @@ claude-env-guard/
 
 ## 运行测试
 
-### 1. 离线单元测试（80 项断言，秒级完成）
+### 1. 离线单元测试（83 项断言，秒级完成）
 
 覆盖 Cloudflare Trace 解析、不支持地区判定、Anthropic API WAF 响应判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`proxycheck.io` 多源代理/VPN 与共享设备估算、三库 GeoIP 广播 IP 分歧判定、本机出口历史漂移与读写、多连接出口锁定与同 `/32` IPv6 池识别、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释/`strict-route` 与 `Claude-US` 硬熔断审计、Chrome DoH/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、`CheckItemViewModel.CanFix` 通知回归、配置加载与报告生成：
 

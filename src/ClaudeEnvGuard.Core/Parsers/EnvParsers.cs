@@ -989,5 +989,19 @@ namespace ClaudeEnvGuard.Core.Parsers
             var b = addr.GetAddressBytes();
             return $"{(b[0] << 8) | b[1]:x}:{(b[2] << 8) | b[3]:x}::/32";
         }
+
+        public static (string? TargetIp, bool UsedDualStackIpv4) SelectReputationTargetIp(string? exitIp, string? exitIpv4)
+        {
+            var main = exitIp?.Trim();
+            var v4 = exitIpv4?.Trim();
+            if (!string.IsNullOrWhiteSpace(main) && main.Contains(':') && !string.IsNullOrWhiteSpace(v4) && !v4.Contains(':'))
+            {
+                return (v4, true);
+            }
+
+            if (!string.IsNullOrWhiteSpace(main)) return (main, false);
+            if (!string.IsNullOrWhiteSpace(v4)) return (v4, false);
+            return (null, false);
+        }
     }
 }

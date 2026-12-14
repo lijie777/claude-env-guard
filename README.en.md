@@ -76,7 +76,7 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 | **Red-Line** | **TUN Adapter & Clash Strict Route** | Inspects active TUN adapters (`Meta/Mihomo/Clash/Wintun`) and `tun.strict-route` in `clash-verge.yaml` | Active TUN + `strict-route: true` → `OK`; missing TUN or `strict-route: false` → `WARN` |
 | **Red-Line** | **Clash DNS & Kill-Switch Config Audit** | Audits `clash-verge.yaml` for `dns.ipv6`, `respect-rules`, `#auto-select`/domestic `nameserver`, and `Claude-US` group purity | Clean DNS & pure US+`REJECT` `Claude-US` → `OK`; DNS misconfig → `WARN`; non-US/`DIRECT` inside `Claude-US` → `FAIL` |
 | **Red-Line** | **Windows Smart Multi-Homed DNS** | Reads `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | Value `1` → `OK`; unset or `0` → `WARN` |
-| **IP & Env** | **IP Geolocation, ASN Type & Proxy Flag** | Queries `ip-api.com` (with retry) for country/city, ASN, `hosting`, `mobile`, `proxy` | `proxy=true` → `FAIL`; `hosting=true` → `INFO`; residential/mobile → `OK` |
+| **IP & Env** | **IP Geolocation, ASN Type & Proxy Flag** | Queries `ip-api.com` (with retry; automatically checks `ExitIpv4` on dual-stack IPv6 nodes) for country/city, ASN, `hosting`, `mobile`, `proxy` | `proxy=true` → `FAIL`; `hosting=true` → `INFO`; residential/mobile → `OK` |
 | **IP & Env** | **Scamalytics Fraud Score** | Extracts `Fraud Score` from `https://scamalytics.com/ip/{ip}` | `<= 25` → `OK`; `26–60` → `WARN`; `> 60` → `FAIL`; rate-limited → `INFO` |
 | **IP & Env** | **Multi-Source Proxy/VPN & Shared Device Estimate (`proxycheck.io`)** | Queries keyless `proxycheck.io` v2 (`vpn=3&asn=1&risk=2`) for independent `vpn`/`proxy` flags, risk score, operator, and `devices` estimate | `vpn=yes`/`proxy=yes` or `risk >= 67` → `FAIL`; single-IP device estimate `>= 20` or `risk 50–66` → `WARN`; otherwise → `OK`; quota/timeout → `INFO` (*telemetry estimate, not live proxy user count*) |
 | **IP & Env** | **Multi-DB GeoIP Consistency (Broadcast IP Check)** | Zero-extra-request cross-check of country codes across Cloudflare `loc`, `ip-api`, and `proxycheck.io` | All match → `OK`; cross-country divergence (likely broadcast IP) → `WARN`; any source reports unsupported region → `FAIL` |
@@ -131,7 +131,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# Run unit tests (80 offline assertions)
+# Run unit tests (83 offline assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Launch WPF GUI
@@ -234,7 +234,7 @@ claude-env-guard/
 │       ├── Styles/Theme.xaml                             # Slate Dark UI theme
 │       ├── ViewModels/                                   # Commands, item & main ViewModels
 │       └── Views/                                        # MainWindow.xaml / .cs
-└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (80 unit + live E2E)
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (83 unit + live E2E)
 ```
 
 ---
@@ -242,7 +242,7 @@ claude-env-guard/
 ## Running Tests
 
 ```powershell
-# Offline unit tests (80 assertions)
+# Offline unit tests (83 assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Live end-to-end verification (hits live network endpoints + local headless Chrome)

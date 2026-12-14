@@ -402,6 +402,19 @@ rules:
             var stabShort = EnvParsers.EvaluateEgressStability(new[] { "203.0.113.10" });
             Assert(stabShort.Status == CheckStatus.Info, "EvaluateEgressStability returns Info when <2 samples");
 
+            // 21. Dual-stack mandatory IPv4 reputation target selection
+            var dsV4 = EnvParsers.SelectReputationTargetIp("2602:fbf1:ac27::1", "141.11.127.92");
+            Assert(dsV4.TargetIp == "141.11.127.92" && dsV4.UsedDualStackIpv4,
+                "SelectReputationTargetIp prefers ExitIpv4 when ExitIp is IPv6");
+
+            var singleV4 = EnvParsers.SelectReputationTargetIp("203.0.113.10", "203.0.113.10");
+            Assert(singleV4.TargetIp == "203.0.113.10" && !singleV4.UsedDualStackIpv4,
+                "SelectReputationTargetIp keeps IPv4 directly on IPv4-only egress");
+
+            var v6Only = EnvParsers.SelectReputationTargetIp("2602:fbf1:ac27::1", null);
+            Assert(v6Only.TargetIp == "2602:fbf1:ac27::1" && !v6Only.UsedDualStackIpv4,
+                "SelectReputationTargetIp falls back to IPv6 when ExitIpv4 is absent");
+
             Console.WriteLine($"\nSummary: {_passed} passed, {_failed} failed.");
             return _failed == 0 ? 0 : 1;
         }

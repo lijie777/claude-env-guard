@@ -157,7 +157,10 @@ namespace ClaudeEnvGuard.Core.Services
             sb.AppendLine($"=== ClaudeEnvGuard 环境检测报告 ({timestamp:yyyy-MM-dd HH:mm:ss}) ===");
             if (ctx != null && !string.IsNullOrWhiteSpace(ctx.ExitIp))
             {
-                sb.AppendLine($"出口 IP: {ctx.ExitIp} | 地区: {ctx.RegionCity ?? ctx.CloudflareLoc} | Scamalytics: {(ctx.ScamalyticsScore.HasValue ? $"{ctx.ScamalyticsScore}/100" : "N/A")}");
+                var ipv4Extra = !string.IsNullOrWhiteSpace(ctx.ExitIpv4) && !string.Equals(ctx.ExitIpv4, ctx.ExitIp, StringComparison.OrdinalIgnoreCase)
+                    ? $" (IPv4: {ctx.ExitIpv4})"
+                    : "";
+                sb.AppendLine($"出口 IP: {ctx.ExitIp}{ipv4Extra} | 地区: {ctx.RegionCity ?? ctx.CloudflareLoc} | Scamalytics: {(ctx.ScamalyticsScore.HasValue ? $"{ctx.ScamalyticsScore}/100" : "N/A")}");
             }
             sb.AppendLine();
             foreach (var item in items)

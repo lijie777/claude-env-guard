@@ -347,8 +347,10 @@ namespace ClaudeEnvGuard.ViewModels
 
             if (ctx != null)
             {
-                PillIp = !string.IsNullOrWhiteSpace(ctx.ExitIp)
-                    ? $"出口：{ctx.ExitIp} ({ctx.RegionCity ?? ctx.CloudflareLoc ?? "?"})"
+                var (repIp, usedDualV4) = ClaudeEnvGuard.Core.Parsers.EnvParsers.SelectReputationTargetIp(ctx.ExitIp, ctx.ExitIpv4);
+                var ipDisplay = usedDualV4 ? $"{repIp} + IPv6" : repIp;
+                PillIp = !string.IsNullOrWhiteSpace(ipDisplay)
+                    ? $"出口：{ipDisplay} ({ctx.RegionCity ?? ctx.CloudflareLoc ?? "?"})"
                     : "出口：未获取";
                 PillScam = ctx.ScamalyticsScore.HasValue ? $"欺诈分：{ctx.ScamalyticsScore} / 100" : "欺诈分：--";
                 PillDns = !string.IsNullOrWhiteSpace(ctx.DnsShortSummary) ? ctx.DnsShortSummary : "DNS：--";
