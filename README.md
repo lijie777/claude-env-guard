@@ -12,9 +12,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/lijie777/claude-env-guard?style=flat-square" alt="License"></a>
 </p>
 
-**Windows 原生 Claude 使用环境自检与一键修复工具（C# / WPF · 零外部依赖 · 轻量单文件仅 ~380 KB / 另提供免运行库自包含版）**
+**Windows 原生 Claude 使用环境自检与一键修复工具（C# / WPF · 零外部依赖 · 轻量单文件仅 ~400 KB / 另提供免运行库自包含版）**
 
-> 每次开始 Claude 网页版或 Claude Code CLI 任务前，双击运行约 10 秒，一眼确认出口地区、DNS 泄露、IPv6 泄露、UDP/STUN 转发、WebRTC 泄露、IP 欺诈分、时区一致性、Chrome 与 CLI 配置全部达标后，直接一键启动 Claude。
+> 每次开始 Claude 网页版或 Claude Code CLI 任务前，双击运行约 10 秒，一眼确认出口地区、DNS 泄露、IPv6 泄露、UDP/STUN 转发、WebRTC 泄露、IP 欺诈分、多源代理/VPN 与共享设备估算、时区一致性、Chrome 与 CLI 配置全部达标后，直接一键启动 Claude。
 
 <p align="center">
   <img src="docs/assets/screenshot-main.png" alt="ClaudeEnvGuard 主界面截图" width="840" />
@@ -54,9 +54,9 @@
 
 ## 核心特性
 
-- **极简原生单文件**：基于 `.NET 5.0-windows` WPF 构建，**零第三方 NuGet 依赖**，内嵌 7 档分辨率专属护盾图标；提供仅 **~380 KB** 的极小轻量版与免安装运行库的完全自包含单文件版，启动极快。
+- **极简原生单文件**：基于 `.NET 5.0-windows` WPF 构建，**零第三方 NuGet 依赖**，内嵌 7 档分辨率专属护盾图标；提供仅 **~400 KB** 的极小轻量版与免安装运行库的完全自包含单文件版，启动极快。
 - **两档体检体验**：
-  - **启动自动快速体检（并发执行，约 5～12 秒）**：15 项系统与网络指标并行探测，完成一项立刻刷新卡片。
+  - **启动自动快速体检（并发执行，约 5～12 秒）**：16 项系统与网络指标并行探测，完成一项立刻刷新卡片。
   - **按需 WebRTC 深度检测（约 10～12 秒）**：直接驱动本机已安装的 Chrome / Edge 无头实例（原生 `ClientWebSocket` CDP 协议，无需 Playwright 或 Electron），一次实测 `https://ipleak.net` 的真实 WebRTC mDNS/公网 IP、浏览器端 DNS 列表、浏览器 IPv6 探针与真实 `Intl` 时区/语言，结束后通过 `Browser.close` 自动零残留清理。
 - **白名单可逆一键修复**：默认以**普通权限**启动（不弹烦人的 UAC 窗口）；仅点击需要管理员权限的修复按钮时按需触发单次 UAC 提权，所有修复项均经过系统白名单校验且完全可逆。
 - **现代深色仪表盘 + 红线门控启动条**：按「红线防泄露」「IP 信誉与环境一致性」「本地兼容项」三组分层展示；体检完成且 **0 红线失败** 后，顶部自动解锁翠绿色 **「打开 claude.ai」** 与 **「启动 Claude Code CLI」** 按钮（有高风险红项时自动锁定防误触）。点击任意卡片可展开/复制完整原始明细，支持一键复制纯文本诊断报告。
@@ -65,7 +65,7 @@
 
 ## 检测项与判定标准
 
-### 1. 快速体检（启动自动运行）
+### 1. 快速体检（启动自动运行，16 项）
 
 | 分组 | 检查项 | 检测原理 | 判定标准 |
 | :--- | :--- | :--- | :--- |
@@ -78,6 +78,7 @@
 | **红线防泄露** | **Windows 多宿主 DNS 防并发策略** | 读取 `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | 值为 `1` → `通过`；未配置或为 `0` → `提示` |
 | **IP 与环境** | **IP 归属、类型与 Proxy 标记** | 查询 `ip-api.com` 获取国家/城市、ASN、`hosting`/`mobile`/`proxy` 标记 | `proxy=true` → `高风险`；`hosting=true` → `信息`（提示机房属性）；住宅/移动 → `通过` |
 | **IP 与环境** | **Scamalytics IP 欺诈分** | 请求 `https://scamalytics.com/ip/{ip}` 提取 `Fraud Score` | `<= 25` → `通过`；`26~60` → `提示`；`> 60` → `高风险`；限流/超时 → `信息` |
+| **IP 与环境** | **多源代理/VPN 标记与共享设备估算（proxycheck.io）** | 调用免 Key `proxycheck.io` v2（`vpn=3&asn=1&risk=2`）交叉核验 `VPN`/`Proxy` 标记、风险分与 `devices` 估算设备数 | `VPN=是`/`Proxy=是` 或风险分 `>= 67` → `高风险`；单 IP 估算设备 `>= 20` 或风险分 `50~66` → `提示`；其余 → `通过`；限额/超时 → `信息`（遥测估算值不等于机场实时在线人数） |
 | **IP 与环境** | **系统时区与节点一致性** | 对比本机当前 UTC 偏移（含夏令时）与节点 `offset` | 差值 `0` 小时 → `通过`；非 `0` → `提示`（显示相差小时数，支持一键同步） |
 | **IP 与环境** | **多端出口一致性** | 检查 `HKCU\...\Internet Settings\ProxyEnable` 与 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` | 均关闭/未设置 → `通过`；存在系统代理开关或代理环境变量 → `提示` |
 | **IP 与环境** | **Chrome 安全 DNS、语言、定位与代理配置** | 只读解析 Chrome `Local State`（`dns_over_https`）与 `Default\Preferences`（`intl.accept_languages`、`profile.content_settings.exceptions.geolocation`、`proxy`） | 无国内 DoH、无代理覆盖、首选语言为英文（如 `en-US`）且未对 `claude.ai`/`anthropic.com` 开启定位授权 → `通过`；任一项异常 → `提示` |
@@ -104,6 +105,7 @@
 | **关闭物理网卡 IPv6** | 弹窗二次确认后，仅对当前存在的活跃物理网卡执行 `Disable-NetAdapterBinding -ComponentID ms_tcpip6` | UAC 单次提权 | 网卡名经 `NetworkInterface` 白名单校验；在 Windows 网卡属性中重新勾选 IPv6 即可恢复 |
 | **关闭系统代理** | 将当前用户注册表 `ProxyEnable` 设为 `0` | 普通权限 | 保留原 `ProxyServer` 字符串不删除，随时可重开 |
 | **打开设置指引**（Clash 严格路由） | 自动唤醒 Clash Verge 窗口并在顶部提示栏展示勾选路径 | 普通权限 | 不改动运行中的配置文件，避免与 GUI 冲突或中断任务 |
+| **打开 Chrome 设置** | 按异常类型直达 Chrome 对应设置页（`security` / `content/location` / `languages`） | 普通权限 | 仅在本地 Chrome 打开对应设置页，不直接改写用户 Profile 文件 |
 
 ---
 
@@ -116,7 +118,7 @@
 | 下载文件 | 体积 | 适用场景 |
 | :--- | :---: | :--- |
 | **`ClaudeEnvGuard-win-x64-standalone.exe`** | ~144 MB | **免安装任何运行库**（内置 .NET 运行时），Windows 10/11 x64 双击即用 |
-| **`ClaudeEnvGuard.exe`** | ~380 KB | **极小轻量版**，需本机已安装 [.NET 5.0 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/5.0) |
+| **`ClaudeEnvGuard.exe`** | ~400 KB | **极小轻量版**，需本机已安装 [.NET 5.0 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/5.0) |
 
 > 若使用「WebRTC 深度检测」功能，需本机已安装 Google Chrome 或 Microsoft Edge（Windows 10/11 默认自带 Edge）。
 
@@ -126,7 +128,7 @@
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# 运行单元测试（33 项断言）
+# 运行单元测试（64 项断言）
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # 直接启动 GUI
@@ -136,7 +138,7 @@ dotnet run --project src/ClaudeEnvGuard/ClaudeEnvGuard.csproj
 ### 方式三：自行打包单文件 `ClaudeEnvGuard.exe`
 
 ```powershell
-# 框架依赖单文件（约 380 KB，需本机已有 .NET 5 Desktop Runtime）
+# 框架依赖单文件（约 400 KB，需本机已有 .NET 5 Desktop Runtime）
 dotnet publish src/ClaudeEnvGuard/ClaudeEnvGuard.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish
 
 # 完全自包含单文件（约 144 MB，目标机免安装 .NET Runtime）
@@ -233,7 +235,7 @@ claude-env-guard/
 │   │   │   └── EnvParsers.cs                             # 纯函数解析与判定引擎（含 RFC 5389 STUN 解码）
 │   │   ├── Checks/
 │   │   │   ├── IEnvCheck.cs                              # 统一检查器接口
-│   │   │   ├── QuickChecks.cs                            # 13 项快速体检检查器（含冷启动自动重试）
+│   │   │   ├── QuickChecks.cs                            # 16 项快速体检检查器（含冷启动自动重试）
 │   │   │   └── DeepWebRtcCheck.cs                        # 原生 CDP 无头浏览器深度检测
 │   │   ├── Fixes/
 │   │   │   └── FixExecutor.cs                            # 白名单可逆一键修复、提权与 Claude 启动器
@@ -250,7 +252,7 @@ claude-env-guard/
 │       └── Views/
 │           └── MainWindow.xaml / MainWindow.xaml.cs      # 主窗口界面
 └── tests/
-    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（47 项离线单测 + 实机烟雾测）
+    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（64 项离线单测 + 实机烟雾测）
         └── Program.cs
 ```
 
@@ -258,9 +260,9 @@ claude-env-guard/
 
 ## 运行测试
 
-### 1. 离线单元测试（56 项断言，秒级完成）
+### 1. 离线单元测试（64 项断言，秒级完成）
 
-覆盖 Cloudflare Trace 解析、不支持地区判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释与 `strict-route`、Chrome DoH/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、配置加载与报告生成：
+覆盖 Cloudflare Trace 解析、不支持地区判定、Anthropic API WAF 响应判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`proxycheck.io` 多源代理/VPN 与共享设备估算、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释/`strict-route` 与 `Claude-US` 硬熔断审计、Chrome DoH/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、`CheckItemViewModel.CanFix` 通知回归、配置加载与报告生成：
 
 ```powershell
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
@@ -279,8 +281,8 @@ dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj -- -
 **Q1：每次切换代理节点时，程序会自动弹出检测吗？**
 不会。本工具不常驻后台监听节点切换，避免额外资源占用和频繁探测外部检测站；在换完节点或准备开始 Claude 任务前双击运行即可，约 10 秒出全部结果。
 
-**Q2：为什么 `Scamalytics` 有时显示“未能解析分数”？**
-Scamalytics 对短时间高频访问可能触发限流。该项仅作为参考信息（`INFO`），不会阻塞其他核心防泄露检测。
+**Q2：为什么 `Scamalytics` 或 `proxycheck.io` 有时显示限流/限额已满？**
+`Scamalytics` 对短时间高频访问可能触发限流，`proxycheck.io` 免 Key 接口每 IP 每日限 100 次查询（共享出口节点容易被同 IP 其他用户提前用完额度）。这两项在受限时均会自动降级为参考信息（`INFO`），不会阻塞其他核心防泄露检测。
 
 **Q3：为什么不直接在 Chrome 里把安全 DNS 设为强制 Cloudflare（`secure` 模式）？**
 强制 Cloudflare DoH 虽然能防止 Chrome DNS 泄露，但会导致浏览器无法解析公司内网域名。通过 Clash Verge 的 `strict-route: true` 配合 `nameserver-policy`，才能同时做到 0 泄露和内网正常访问。

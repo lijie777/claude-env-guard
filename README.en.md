@@ -12,9 +12,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/lijie777/claude-env-guard?style=flat-square" alt="License"></a>
 </p>
 
-**A native Windows pre-flight environment checker & safe one-click fixer for Claude Web and Claude Code CLI (C# / WPF · Zero third-party dependencies · ~380 KB lightweight or self-contained single-file `.exe`)**
+**A native Windows pre-flight environment checker & safe one-click fixer for Claude Web and Claude Code CLI (C# / WPF · Zero third-party dependencies · ~400 KB lightweight or self-contained single-file `.exe`)**
 
-> Run a ~10-second pre-flight check before starting any Claude session. Verify egress region, DNS leaks, IPv6 leaks, UDP/STUN relay consistency, WebRTC leaks, IP fraud score, timezone alignment, Chrome settings, and Claude Code CLI cleanliness — then launch Claude with one click once all red-line checks pass.
+> Run a ~10-second pre-flight check before starting any Claude session. Verify egress region, DNS leaks, IPv6 leaks, UDP/STUN relay consistency, WebRTC leaks, IP fraud score, multi-source VPN/proxy & shared-device estimate, timezone alignment, Chrome settings, and Claude Code CLI cleanliness — then launch Claude with one click once all red-line checks pass.
 
 <p align="center">
   <img src="docs/assets/screenshot-main.png" alt="ClaudeEnvGuard Main Dashboard Screenshot" width="840" />
@@ -54,9 +54,9 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 
 ## Key Features
 
-- **Zero-Dependency Native Single File**: Built on `.NET 5.0-windows` WPF with **zero third-party NuGet packages** and a custom 7-size multi-resolution icon. Available as a tiny **~380 KB** framework-dependent `.exe` or a **~144 MB** self-contained `.exe` requiring no .NET runtime installation.
+- **Zero-Dependency Native Single File**: Built on `.NET 5.0-windows` WPF with **zero third-party NuGet packages** and a custom 7-size multi-resolution icon. Available as a tiny **~400 KB** framework-dependent `.exe` or a **~144 MB** self-contained `.exe` requiring no .NET runtime installation.
 - **Two-Tier Inspection**:
-  - **Automatic Quick Scan (15 concurrent checks, ~5–12s)**: Runs on startup with progressive per-card updates and built-in cold-start retry handling.
+  - **Automatic Quick Scan (16 concurrent checks, ~5–12s)**: Runs on startup with progressive per-card updates and built-in cold-start retry handling.
   - **On-Demand Deep Browser Check (~10–12s)**: Launches your local Chrome or Edge in `--headless=new` mode using native `ClientWebSocket` CDP (no Playwright or Electron bundle), inspects live WebRTC, DNS, browser IPv6 probes on `https://ipleak.net`, and live `Intl` timezone/languages, then cleanly shuts down via `Browser.close` with zero temp directory leftovers.
 - **Safe, Reversible One-Click Fixes**: Starts with standard user privileges (no annoying UAC prompt on launch). Elevates on demand (`runas`) only when you click an admin fix, with strict system whitelists for timezone IDs and network adapter names.
 - **Red-Line Gated Quick Launch**: Modern dark dashboard grouped into *Red-Line Leak Prevention*, *IP Reputation & Environment Consistency*, and *Local Compatibility*. Once quick checks finish with **0 high-risk failures**, the top bar unlocks emerald-green **Open claude.ai** and **Launch Claude Code CLI** buttons (automatically locked whenever a red-line failure is detected).
@@ -65,7 +65,7 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 
 ## Check Matrix & Evaluation Criteria
 
-### 1. Automatic Quick Scan (15 Checks)
+### 1. Automatic Quick Scan (16 Checks)
 
 | Category | Check | Method | Pass / Warn / Fail Criteria |
 | :--- | :--- | :--- | :--- |
@@ -78,6 +78,7 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 | **Red-Line** | **Windows Smart Multi-Homed DNS** | Reads `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | Value `1` → `OK`; unset or `0` → `WARN` |
 | **IP & Env** | **IP Geolocation, ASN Type & Proxy Flag** | Queries `ip-api.com` (with retry) for country/city, ASN, `hosting`, `mobile`, `proxy` | `proxy=true` → `FAIL`; `hosting=true` → `INFO`; residential/mobile → `OK` |
 | **IP & Env** | **Scamalytics Fraud Score** | Extracts `Fraud Score` from `https://scamalytics.com/ip/{ip}` | `<= 25` → `OK`; `26–60` → `WARN`; `> 60` → `FAIL`; rate-limited → `INFO` |
+| **IP & Env** | **Multi-Source Proxy/VPN & Shared Device Estimate (`proxycheck.io`)** | Queries keyless `proxycheck.io` v2 (`vpn=3&asn=1&risk=2`) for independent `vpn`/`proxy` flags, risk score, operator, and `devices` estimate | `vpn=yes`/`proxy=yes` or `risk >= 67` → `FAIL`; single-IP device estimate `>= 20` or `risk 50–66` → `WARN`; otherwise → `OK`; quota/timeout → `INFO` (*telemetry estimate, not live proxy user count*) |
 | **IP & Env** | **System vs. Node Timezone Alignment** | Compares local UTC offset (DST-aware) against egress node `offset` | `0h` delta → `OK`; mismatch → `WARN` (with one-click sync) |
 | **IP & Env** | **Multi-Client Egress Consistency** | Checks `HKCU\...\Internet Settings\ProxyEnable` and `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` | All disabled/unset → `OK`; active system proxy or proxy env vars → `WARN` |
 | **IP & Env** | **Chrome DoH, Language, Location & Proxy** | Read-only parse of Chrome `Local State` & `Default\Preferences` | No domestic DoH, no conflicting proxy, English primary language (`en-*`), and no `claude.ai`/`anthropic.com` geolocation allow → `OK`; otherwise → `WARN` |
@@ -104,6 +105,7 @@ ClaudeEnvGuard **never** modifies your proxy subscription URLs, node credentials
 | **Disable Physical NIC IPv6** | Prompts confirmation, then disables `ms_tcpip6` on active physical adapters only | Single UAC | Adapter names validated against `NetworkInterface`; re-enable in adapter properties anytime |
 | **Disable System Proxy** | Sets `HKCU\...\Internet Settings\ProxyEnable = 0` | Standard | Preserves `ProxyServer` value for easy re-enabling |
 | **Clash Strict-Route Guide** | Brings Clash Verge to front and shows exact UI navigation path | Standard | Avoids GUI/config overwrite conflicts |
+| **Open Chrome Settings** | Opens the exact Chrome settings page (`security` / `content/location` / `languages`) matching the detected warning | Standard | Launches local Chrome settings only; never mutates user profile files directly |
 
 ---
 
@@ -116,7 +118,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 | Binary | Size | Best For |
 | :--- | :---: | :--- |
 | **`ClaudeEnvGuard-win-x64-standalone.exe`** | ~144 MB | **Zero prerequisites** — includes the .NET runtime; double-click on any Windows 10/11 x64 machine |
-| **`ClaudeEnvGuard.exe`** | ~380 KB | **Ultra-lightweight** — requires [.NET 5.0 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/5.0) |
+| **`ClaudeEnvGuard.exe`** | ~400 KB | **Ultra-lightweight** — requires [.NET 5.0 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/5.0) |
 
 > *Note: The optional Deep WebRTC check uses your locally installed Google Chrome or Microsoft Edge (built into Windows 10/11).*
 
@@ -126,7 +128,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# Run unit tests (47 offline assertions)
+# Run unit tests (64 offline assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Launch WPF GUI
@@ -136,7 +138,7 @@ dotnet run --project src/ClaudeEnvGuard/ClaudeEnvGuard.csproj
 ### Option 3: Publish Single-File `.exe`
 
 ```powershell
-# Lightweight framework-dependent single file (~380 KB)
+# Lightweight framework-dependent single file (~400 KB)
 dotnet publish src/ClaudeEnvGuard/ClaudeEnvGuard.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish
 
 # Fully self-contained single file (~144 MB, no .NET runtime required on target PC)
@@ -221,7 +223,7 @@ claude-env-guard/
 │   ├── ClaudeEnvGuard.Core/                              # Core library (UI-free, unit-testable)
 │   │   ├── Models/                                       # CheckModels, AppSettings
 │   │   ├── Parsers/                                      # Pure parsers & RFC 5389 STUN decoder
-│   │   ├── Checks/                                       # 13 quick checks + CDP DeepWebRtcCheck
+│   │   ├── Checks/                                       # 16 quick checks + CDP DeepWebRtcCheck
 │   │   ├── Fixes/                                        # Whitelisted fixes & Claude launchers
 │   │   └── Services/                                     # Concurrent orchestrator & text reporter
 │   └── ClaudeEnvGuard/                                   # WPF desktop app (MVVM)
@@ -229,7 +231,7 @@ claude-env-guard/
 │       ├── Styles/Theme.xaml                             # Slate Dark UI theme
 │       ├── ViewModels/                                   # Commands, item & main ViewModels
 │       └── Views/                                        # MainWindow.xaml / .cs
-└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (47 unit + live E2E)
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (64 unit + live E2E)
 ```
 
 ---
@@ -237,7 +239,7 @@ claude-env-guard/
 ## Running Tests
 
 ```powershell
-# Offline unit tests (56 assertions)
+# Offline unit tests (64 assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Live end-to-end verification (hits live network endpoints + local headless Chrome)
@@ -251,8 +253,8 @@ dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj -- -
 **Q1: Does it automatically run in the background whenever I switch proxy nodes?**
 No. It intentionally avoids background daemons and constant polling. Double-click it after switching nodes or before starting a Claude session (~10s for a full scan).
 
-**Q2: Why does Scamalytics occasionally show "unable to parse score"?**
-Scamalytics may rate-limit frequent public queries. It is treated as informational (`INFO`) and never blocks core leak checks.
+**Q2: Why do Scamalytics or proxycheck.io occasionally show rate-limit / quota warnings?**
+Scamalytics may rate-limit frequent queries, and keyless `proxycheck.io` allows 100 queries/day per IP (which shared proxy nodes can exhaust). Both automatically degrade to informational (`INFO`) and never block core leak checks.
 
 **Q3: Why not just force Cloudflare DoH (`secure` mode) inside Chrome?**
 Forcing Cloudflare DoH in Chrome prevents resolving internal corporate domains. Combining Clash Verge `strict-route: true` with `nameserver-policy` prevents leaks while keeping intranet access intact.
