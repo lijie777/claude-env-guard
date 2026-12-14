@@ -252,6 +252,14 @@
                            Foreground="#94A3B8" FontSize="12.5" FontWeight="SemiBold"
                            Margin="2,10,0,8" />
                 <ItemsControl ItemsSource="{Binding CompatItems}" ItemTemplate="{StaticResource CheckItemCardTemplate}" />
+
+                <DockPanel Margin="2,10,0,8">
+                    <Button DockPanel.Dock="Right" Content="运行 UDP 诊断"
+                            Style="{StaticResource SecondaryButton}" Command="{Binding RunUdpCommand}" />
+                    <TextBlock Text="可选深度诊断（不影响启动）" VerticalAlignment="Center"
+                               Foreground="#38BDF8" FontSize="12.5" FontWeight="SemiBold" />
+                </DockPanel>
+                <ItemsControl ItemsSource="{Binding OptionalItems}" ItemTemplate="{StaticResource CheckItemCardTemplate}" />
             </StackPanel>
         </ScrollViewer>
 

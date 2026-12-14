@@ -14,7 +14,7 @@
 
 **A native Windows pre-flight environment checker & safe one-click fixer for Claude Web and Claude Code CLI (C# / WPF · Zero third-party dependencies · ~400 KB lightweight or self-contained single-file `.exe`)**
 
-> Run a ~10-second pre-flight check before starting any Claude session. Verify egress region, DNS leaks, IPv6 leaks, UDP/STUN relay consistency, WebRTC leaks, IP fraud score, multi-source VPN/proxy & shared-device estimate, timezone alignment, Chrome settings, and Claude Code CLI cleanliness — then launch Claude with one click once all red-line checks pass.
+> Run a ~10-second pre-flight check before starting any Claude session. Verify egress region, DNS leaks, IPv6 leaks, IP fraud score, multi-source VPN/proxy & shared-device estimate, timezone alignment, Chrome settings, and Claude Code CLI cleanliness — then launch Claude with one click once all red-line checks pass.
 
 <p align="center">
   <img src="docs/assets/screenshot-main.png" alt="ClaudeEnvGuard Main Dashboard Screenshot" width="840" />
@@ -56,17 +56,17 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 
 - **Zero-Dependency Native Single File**: Built on `.NET 5.0-windows` WPF with **zero third-party NuGet packages** and a custom 7-size multi-resolution icon. Available as a tiny **~400 KB** framework-dependent `.exe` or a **~144 MB** self-contained `.exe` requiring no .NET runtime installation.
 - **Two-Tier Inspection**:
-  - **Automatic Quick Scan (19 concurrent checks, ~5–14s)**: Runs on startup with progressive per-card updates and built-in cold-start retry handling.
+  - **Automatic Quick Scan (18 concurrent checks, ~5–14s)**: Runs on startup with progressive per-card updates and built-in cold-start retry handling.
   - **On-Demand Deep Browser Check (~10–12s)**: Launches your local Chrome or Edge in `--headless=new` mode using native `ClientWebSocket` CDP (no Playwright or Electron bundle), inspects live WebRTC, DNS, browser IPv6 probes on `https://ipleak.net`, and live `Intl` timezone/languages, then cleanly shuts down via `Browser.close` with zero temp directory leftovers.
 - **Safe, Reversible One-Click Fixes**: Starts with standard user privileges (no annoying UAC prompt on launch). Elevates on demand (`runas`) only when you click an admin fix, with strict system whitelists for timezone IDs and network adapter names.
-- **Launch checks** require a completed quick scan, no high-risk findings and no unresolved red-line checks. Scans and fixes temporarily lock both launch buttons and report copying. Warnings, informational items and an unstarted browser scan do not block launch. A failed or inconclusive browser check requires a new deep scan.
+- **Launch checks** require a completed quick scan, no high-risk findings and no unresolved red-line checks. Quick scans, browser checks and fixes temporarily lock both launch buttons and report copying. UDP diagnostics never block launch or affect the overall verdict. Warnings, informational items and an unstarted browser scan do not block launch. A failed or inconclusive browser check requires a new deep scan.
 - **Evidence and reporting** include the source, observations and verdict criteria for all 20 items, including skipped checks. Reports omit proxy credentials, URL queries, user profile paths and the internal host check’s hostname and addresses. Review the public egress IP, location and DNS information before sharing.
 
 ---
 
 ## Check Matrix & Evaluation Criteria
 
-### 1. Automatic Quick Scan (19 Checks)
+### 1. Automatic Quick Scan (18 Checks)
 
 | Category | Check | Method | Pass / Warn / Fail Criteria |
 | :--- | :--- | :--- | :--- |
@@ -87,14 +87,14 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 | **IP & Env** | **Multi-Client Egress Consistency** | Checks `HKCU\...\Internet Settings\ProxyEnable` and `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` | All disabled/unset → `OK`; active system proxy or proxy env vars → `WARN` |
 | **IP & Env** | **Chrome DoH, Language, Location & Proxy** | Read-only parse of Chrome `Local State` & `Default\Preferences` | No domestic DoH, no conflicting proxy, English primary language (`en-*`), and no `claude.ai`/`anthropic.com` geolocation allow → `OK`; otherwise → `WARN` |
 | **IP & Env** | **Claude Code CLI Config Cleanliness** | Read-only check of `ANTHROPIC_BASE_URL` & proxy entries in env and `~/.claude/settings.json` (never reads API keys or tokens) | Official or unset base URL & no conflicting proxies → `OK`; non-official relay URL or proxy override → `WARN` |
-| **IP & Env** | **UDP Relay Health (QUIC / STUN)** | Sends raw 20-byte RFC 5389 STUN Binding Request to `stun.cloudflare.com:3478` (fallback: Google STUN) | UDP responsive & reflected IP matches TCP egress → `OK`; UDP timeout → `WARN`; reflected IP differs from TCP egress → `FAIL` (UDP leak) |
 | **Compat** | **Internal Corporate Host Check** | 4s-timeout DNS lookup for optional `InternalHost` in `appsettings.json` | Resolves to RFC1918 private IP → `OK`; empty setting → skipped (`INFO`) |
 
-### 2. On-Demand Deep Browser Check
+### 2. On-Demand Diagnostics
 
 | Category | Check | Method | Pass / Fail Criteria |
 | :--- | :--- | :--- | :--- |
 | **Red-Line** | **Browser WebRTC, `ipleak.net` DNS, IPv6 & Live `Intl` Timezone** | Local Chrome/Edge `--headless=new` with isolated temp profile + native CDP WebSocket verifying WebRTC, DNS, browser IPv6, and live `Intl` timezone/languages | Zero WebRTC/DNS/IPv6 leaks and browser timezone matches node → `OK`; browser timezone mismatch → `WARN`; any leak → `FAIL`, incomplete evidence or timeout → `UNKNOWN` |
+| **Optional** | **UDP STUN connectivity and egress** | After a quick scan, click **运行 UDP 诊断** at the bottom of the list to compare Cloudflare / Google STUN results with the latest IPv4 egress. | A match passes. Missing responses and mismatches are advisory. QUIC is not tested. The next quick scan clears this result. |
 
 ---
 
@@ -132,7 +132,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# Run unit tests (146 offline assertions)
+# Run unit tests (156 offline assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Launch WPF GUI
@@ -227,7 +227,7 @@ claude-env-guard/
 │   ├── ClaudeEnvGuard.Core/                              # Core library (UI-free, unit-testable)
 │   │   ├── Models/                                       # CheckModels, AppSettings
 │   │   ├── Parsers/                                      # Pure parsers & RFC 5389 STUN decoder
-│   │   ├── Checks/                                       # 19 quick checks + CDP DeepWebRtcCheck
+│   │   ├── Checks/                                       # 18 quick checks + on-demand WebRTC and UDP diagnostics
 │   │   ├── Fixes/                                        # Whitelisted fixes & Claude launchers
 │   │   └── Services/                                     # Concurrent orchestrator, drift store & reporter
 │   └── ClaudeEnvGuard/                                   # WPF desktop app (MVVM)
@@ -235,7 +235,7 @@ claude-env-guard/
 │       ├── Styles/Theme.xaml                             # Slate Dark UI theme
 │       ├── ViewModels/                                   # Commands, item & main ViewModels
 │       └── Views/                                        # MainWindow.xaml / .cs
-└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (146 unit + live E2E)
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (156 unit + live E2E)
 ```
 
 ---
@@ -243,7 +243,7 @@ claude-env-guard/
 ## Running Tests
 
 ```powershell
-# Offline unit tests (146 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
+# Offline unit tests (156 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Live end-to-end verification (hits live network endpoints + local headless Chrome)

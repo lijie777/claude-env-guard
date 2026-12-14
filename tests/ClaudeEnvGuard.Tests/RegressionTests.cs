@@ -80,6 +80,9 @@ namespace ClaudeEnvGuard.Tests
         private static async Task TestLaunchGateAsync()
         {
             var placeholders = new EnvCheckOrchestrator(new AppSettings()).CreateInitialPlaceholders();
+            Assert(placeholders.Count(i => i.Status == CheckStatus.Pending) == 18 &&
+                placeholders.Single(i => i.Id == "udp_relay").Status == CheckStatus.Info,
+                "Only 18 quick checks are pending, UDP is opt-in");
             var deepResult = new TaskCompletionSource<CheckItemResult>();
             var fixResult = new TaskCompletionSource<FixOutcome>();
             var quickReady = new TaskCompletionSource<bool>();
@@ -90,7 +93,7 @@ namespace ClaudeEnvGuard.Tests
             {
                 round++;
                 await quickReady.Task;
-                foreach (var item in placeholders.Where(i => i.Id != "deep_webrtc"))
+                foreach (var item in placeholders.Where(i => i.Status == CheckStatus.Pending))
                     update(new CheckItemResult { Id = item.Id, Status = item.Id == "dns_leak" ? dnsStatus : CheckStatus.Ok });
                 return new EnvContext { ExitIp = $"203.0.113.{round}" };
             }, (ctx, ct) => { comparedIp = ctx.ExitIp; return deepResult.Task; }, (action, payload) => fixResult.Task);
@@ -134,6 +137,71 @@ namespace ClaudeEnvGuard.Tests
             vm.Cleanup();
         }
 
+        private static async Task TestOptionalUdpAsync()
+        {
+            var placeholders = new EnvCheckOrchestrator(new AppSettings()).CreateInitialPlaceholders();
+            var pending = new TaskCompletionSource<CheckItemResult>();
+            var dns = CheckStatus.Ok;
+            var calls = 0;
+            var round = 0;
+            CancellationToken probeToken = default;
+            string? baseline = null;
+            var vm = new MainViewModel((update, ct) =>
+            {
+                foreach (var item in placeholders.Where(i => i.Status == CheckStatus.Pending))
+                    update(new CheckItemResult { Id = item.Id, Status = item.Id == "dns_leak" ? dns : CheckStatus.Ok });
+                return Task.FromResult(new EnvContext { ExitIpv4 = $"203.0.113.{++round}", ExitIp = "2001:db8::1" });
+            }, (ctx, ct) => Task.FromResult(new CheckItemResult { Status = CheckStatus.Ok }), null,
+            (ctx, ct) =>
+            {
+                calls++;
+                baseline = ctx.ExitIpv4;
+                probeToken = ct;
+                return pending.Task;
+            });
+            bool Launchable() => vm.LaunchClaudeWebCommand.CanExecute(null) && vm.LaunchClaudeCliCommand.CanExecute(null);
+            var udp = vm.OptionalItems.Single();
+            Assert(udp.Id == "udp_relay" && !vm.RunUdpCommand.CanExecute(null), "UDP waits for a completed quick scan");
+            await vm.RunQuickAsync();
+            Assert(Launchable() && calls == 0 && vm.RunUdpCommand.CanExecute(null) && udp.Summary.Contains("未执行"),
+                "Quick scan leaves optional UDP idle");
+            var hint = vm.LaunchGateHint;
+            var run = vm.RunUdpAsync();
+            await vm.RunUdpAsync();
+            Assert(Launchable() && udp.Status == CheckStatus.Running && calls == 1 && baseline == "203.0.113.1"
+                && !vm.RunUdpCommand.CanExecute(null) && vm.RunQuickCommand.CanExecute(null),
+                "Running UDP uses current baseline without locking launch or quick scan");
+            await vm.RunDeepWebRtcAsync();
+            Assert(Launchable() && hint == vm.LaunchGateHint, "WebRTC summary ignores running UDP");
+            pending.SetResult(new CheckItemResult { Status = CheckStatus.Fail, Summary = "出口不一致" });
+            await run;
+            await vm.RunDeepWebRtcAsync();
+            Assert(Launchable() && hint == vm.LaunchGateHint && udp.Summary == "出口不一致",
+                "Even a failed optional UDP result stays out of the launch gate");
+            var report = EnvCheckOrchestrator.BuildTextReport(new[] { udp.ToResult() }, null, DateTime.Now);
+            Assert(report.Contains("不影响启动") && report.Contains("出口不一致"), "UDP report labels the diagnostic as optional");
+            pending = new TaskCompletionSource<CheckItemResult>();
+            run = vm.RunUdpAsync();
+            await vm.RunQuickAsync();
+            pending.SetResult(new CheckItemResult { Status = CheckStatus.Warn, Summary = "过期结果" });
+            await run;
+            Assert(probeToken.IsCancellationRequested && calls == 2 && udp.Status == CheckStatus.Info && udp.Summary.Contains("未执行"),
+                "New quick scan discards late UDP result without running another probe");
+            pending = new TaskCompletionSource<CheckItemResult>();
+            pending.SetException(new TimeoutException());
+            await vm.RunUdpAsync();
+            Assert(Launchable() && udp.Status == CheckStatus.Unknown && baseline == "203.0.113.2" && vm.RunUdpCommand.CanExecute(null),
+                "UDP exception remains local and a retry is allowed");
+            dns = CheckStatus.Unknown;
+            await vm.RunQuickAsync();
+            pending = new TaskCompletionSource<CheckItemResult>();
+            pending.SetResult(new CheckItemResult { Status = CheckStatus.Ok });
+            await vm.RunUdpAsync();
+            Assert(udp.Status == CheckStatus.Ok && !vm.LaunchClaudeWebCommand.CanExecute(null) && !vm.LaunchClaudeCliCommand.CanExecute(null),
+                "Successful UDP cannot unlock an unresolved red line");
+            vm.Cleanup();
+        }
+
         private static void TestFixVerification()
         {
             // Replace every adapter command before running the isolated test. No actual network changes or elevation.
@@ -173,6 +241,7 @@ function Disable-TestBinding { param($InputObject,$Confirm)
         {
             await TestProbeFailuresAsync();
             await TestLaunchGateAsync();
+            await TestOptionalUdpAsync();
             TestFixVerification();
             var empty = new EnvContext();
             var ct = CancellationToken.None;

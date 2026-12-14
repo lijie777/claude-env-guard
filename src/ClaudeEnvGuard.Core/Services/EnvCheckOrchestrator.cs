@@ -61,7 +61,6 @@ namespace ClaudeEnvGuard.Core.Services
             all.Add(_geoIpConsistencyCheck);
             all.Add(_egressDriftHistoryCheck);
             all.Add(_egressPoolStabilityCheck);
-            all.Add(_udpRelayCheck);
             all.Add(_timezoneCheck);
             all.Add(_dnsLeakCheck);
 
@@ -85,8 +84,21 @@ namespace ClaudeEnvGuard.Core.Services
                 Detail = EnvParsers.FormatEvidence("Chrome / Edge 临时配置与 ipleak.net", "本轮未执行", "按需检测，快速体检不包含浏览器实测。")
             });
 
+            list.Add(new CheckItemResult
+            {
+                Id = _udpRelayCheck.Id,
+                Title = _udpRelayCheck.Title,
+                Category = _udpRelayCheck.Category,
+                Status = CheckStatus.Info,
+                Summary = "本轮未执行，按需检测，不影响启动",
+                Detail = EnvParsers.FormatEvidence("Cloudflare / Google STUN", "本轮未执行",
+                    "手动运行后比对 UDP 与本轮快速体检的 IPv4 出口，仅供诊断。")
+            });
             return list;
         }
+
+        public Task<CheckItemResult> RunUdpAsync(EnvContext context, CancellationToken cancellationToken) =>
+            _udpRelayCheck.RunAsync(context, cancellationToken);
 
         public async Task<EnvContext> RunQuickChecksAsync(
             Action<CheckItemResult> onItemUpdated,
@@ -132,12 +144,11 @@ namespace ClaudeEnvGuard.Core.Services
             // Phase 1: independent local + Cloudflare trace + IPv6 checks
             await Task.WhenAll(_phase1Checks.Select(RunSingleAsync)).ConfigureAwait(false);
 
-            // Phase 2: ip-api + Scamalytics + proxycheck.io + egress pool stability + UDP STUN relay health in parallel
+            // Phase 2: ip-api + Scamalytics + proxycheck.io + egress pool stability in parallel
             var ipRepTask = RunSingleAsync(_ipReputationCheck);
             var scamTask = RunSingleAsync(_scamalyticsCheck);
             var proxyCheckTask = RunSingleAsync(_proxyCheckReputationCheck);
             var poolTask = RunSingleAsync(_egressPoolStabilityCheck);
-            var udpTask = RunSingleAsync(_udpRelayCheck);
 
             await ipRepTask.ConfigureAwait(false);
 
@@ -150,7 +161,7 @@ namespace ClaudeEnvGuard.Core.Services
             var geoIpTask = RunSingleAsync(_geoIpConsistencyCheck);
             var driftTask = RunSingleAsync(_egressDriftHistoryCheck);
 
-            await Task.WhenAll(scamTask, poolTask, udpTask, tzTask, dnsTask, driftTask, geoIpTask).ConfigureAwait(false);
+            await Task.WhenAll(scamTask, poolTask, tzTask, dnsTask, driftTask, geoIpTask).ConfigureAwait(false);
             return context;
         }
 
@@ -177,7 +188,8 @@ namespace ClaudeEnvGuard.Core.Services
                     CheckStatus.Unknown => "UNKNOWN",
                     _ => "...."
                 };
-                sb.AppendLine($"[{tag}] {item.Title}: {item.Summary}");
+                var optional = item.Category == CheckCategory.OptionalDiagnostic ? "（可选诊断，不影响启动）" : "";
+                sb.AppendLine($"[{tag}] {item.Title}{optional}: {item.Summary}");
                 if (!string.IsNullOrWhiteSpace(item.Detail))
                 {
                     foreach (var line in item.Detail.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))

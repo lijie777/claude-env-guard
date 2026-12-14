@@ -1286,8 +1286,8 @@ namespace ClaudeEnvGuard.Core.Checks
     public sealed class UdpRelayHealthCheck : IEnvCheck
     {
         public string Id => "udp_relay";
-        public string Title => "代理节点 UDP 转发健康度（QUIC / STUN）";
-        public CheckCategory Category => CheckCategory.IpAndEnv;
+        public string Title => "UDP STUN 连通性与出口一致性";
+        public CheckCategory Category => CheckCategory.OptionalDiagnostic;
 
         public async Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
@@ -1332,12 +1332,12 @@ namespace ClaudeEnvGuard.Core.Checks
                             Id = Id,
                             Title = Title,
                             Category = Category,
-                            Status = CheckStatus.Fail,
-                            Summary = $"UDP 出口 ({mappedIp}) 与代理 IPv4 出口 ({expectedIpv4}) 不一致，存在 UDP 泄露风险！",
+                            Status = CheckStatus.Warn,
+                            Summary = $"UDP 出口 ({mappedIp}) 与本轮 IPv4 出口 ({expectedIpv4}) 不一致",
                             Detail = EnvParsers.FormatEvidence(
                                 stunSource,
                                 stunObs,
-                                "红线规则：UDP STUN 反射 IP 与代理 IPv4 出口不一致，存在 UDP 出口不一致风险，判定高风险。请检查 Clash TUN 与节点 UDP 转发。")
+                                "出口差异可能与分流或地址轮换有关，仅凭此项无法确认真实 IP 泄露。")
                         };
                     }
 
@@ -1364,14 +1364,16 @@ namespace ClaudeEnvGuard.Core.Checks
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             return new CheckItemResult
             {
                 Id = Id,
                 Title = Title,
                 Category = Category,
                 Status = CheckStatus.Warn,
-                Summary = "UDP STUN 探测超时（节点可能未开启 UDP 转发，可能影响 Chrome QUIC/WebRTC）",
-                Detail = EnvParsers.FormatEvidence("Cloudflare / Google STUN", lastError ?? "未返回有效响应", "未能验证 UDP 出口。")
+                Summary = "未取得有效的 STUN 响应，无法核实 UDP 出口",
+                Detail = EnvParsers.FormatEvidence("Cloudflare / Google STUN", lastError ?? "未返回有效响应",
+                    "本次仅探测 IPv4 STUN，无法据此判断 QUIC 可用性或确认 IP 泄露。")
             };
         }
 

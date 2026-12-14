@@ -18,7 +18,8 @@ namespace ClaudeEnvGuard.Core.Models
     {
         RedLine,
         IpAndEnv,
-        Compatibility
+        Compatibility,
+        OptionalDiagnostic
     }
 
     public enum FixActionType

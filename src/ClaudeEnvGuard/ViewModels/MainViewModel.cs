@@ -26,6 +26,7 @@ namespace ClaudeEnvGuard.ViewModels
         private readonly DeepWebRtcCheck _deepWebRtcCheck;
         private readonly Func<Action<CheckItemResult>, CancellationToken, Task<EnvContext>> _runQuick;
         private readonly Func<EnvContext, CancellationToken, Task<CheckItemResult>> _runDeep;
+        private readonly Func<EnvContext, CancellationToken, Task<CheckItemResult>> _runUdp;
         private readonly Func<FixActionType, string?, Task<FixOutcome>> _executeFix;
         private readonly Dictionary<string, CheckItemViewModel> _itemMap = new();
         private CancellationTokenSource? _quickCts;
@@ -51,9 +52,11 @@ namespace ClaudeEnvGuard.ViewModels
         public ObservableCollection<CheckItemViewModel> RedLineItems { get; } = new();
         public ObservableCollection<CheckItemViewModel> IpAndEnvItems { get; } = new();
         public ObservableCollection<CheckItemViewModel> CompatItems { get; } = new();
+        public ObservableCollection<CheckItemViewModel> OptionalItems { get; } = new();
 
         public AsyncRelayCommand RunQuickCommand { get; }
         public AsyncRelayCommand RunDeepWebRtcCommand { get; }
+        public AsyncRelayCommand RunUdpCommand { get; }
         public AsyncRelayCommand FixItemCommand { get; }
         public AsyncRelayCommand RestoreBeijingTzCommand { get; }
         public RelayCommand CopyReportCommand { get; }
@@ -71,13 +74,15 @@ namespace ClaudeEnvGuard.ViewModels
         internal MainViewModel(
             Func<Action<CheckItemResult>, CancellationToken, Task<EnvContext>>? runQuick,
             Func<EnvContext, CancellationToken, Task<CheckItemResult>>? runDeep,
-            Func<FixActionType, string?, Task<FixOutcome>>? executeFix)
+            Func<FixActionType, string?, Task<FixOutcome>>? executeFix,
+            Func<EnvContext, CancellationToken, Task<CheckItemResult>>? runUdp = null)
         {
             _settings = AppSettings.Load();
             _orchestrator = new EnvCheckOrchestrator(_settings);
             _deepWebRtcCheck = new DeepWebRtcCheck();
             _runQuick = runQuick ?? _orchestrator.RunQuickChecksAsync;
             _runDeep = runDeep ?? _deepWebRtcCheck.RunAsync;
+            _runUdp = runUdp ?? _orchestrator.RunUdpAsync;
             _executeFix = executeFix ?? FixExecutor.ExecuteAsync;
 
             foreach (var item in _orchestrator.CreateInitialPlaceholders())
@@ -88,12 +93,14 @@ namespace ClaudeEnvGuard.ViewModels
                 {
                     case CheckCategory.RedLine: RedLineItems.Add(vm); break;
                     case CheckCategory.IpAndEnv: IpAndEnvItems.Add(vm); break;
+                    case CheckCategory.OptionalDiagnostic: OptionalItems.Add(vm); break;
                     default: CompatItems.Add(vm); break;
                 }
             }
 
             RunQuickCommand = new AsyncRelayCommand(_ => RunQuickAsync(), _ => !IsBusy, ex => ToastMessage = $"快速体检异常：{ex.Message}");
             RunDeepWebRtcCommand = new AsyncRelayCommand(_ => RunDeepWebRtcAsync(), _ => CanRunDeep, ex => ToastMessage = $"深度检测异常：{ex.Message}");
+            RunUdpCommand = new AsyncRelayCommand(_ => RunUdpAsync(), _ => CanRunUdp);
             FixItemCommand = new AsyncRelayCommand(p => RunFixAsync(p as CheckItemViewModel), _ => !IsBusy, ex => ToastMessage = $"修复执行异常：{ex.Message}");
             RestoreBeijingTzCommand = new AsyncRelayCommand(_ => RunRestoreBeijingTzAsync(), _ => !IsBusy, ex => ToastMessage = $"恢复时区异常：{ex.Message}");
             CopyReportCommand = new RelayCommand(_ => CopyReport(), _ => !IsBusy && _hasCompletedQuickCheck);
@@ -154,6 +161,8 @@ namespace ClaudeEnvGuard.ViewModels
         }
 
         public bool IsBusy => IsQuickRunning || IsDeepRunning || IsFixing;
+        private bool CanRunUdp => !IsBusy && _hasCompletedQuickCheck && _lastContext != null &&
+            _quickCts != null && _itemMap["udp_relay"].Status != CheckStatus.Running;
         private bool CanRunDeep => !IsBusy && _hasCompletedQuickCheck && !string.IsNullOrWhiteSpace(_lastContext?.ExitIp);
         public bool IsSafeToLaunchClaude => _hasCompletedQuickCheck && !IsBusy && _lastFailCount == 0 && _unresolvedRedLines == 0;
         public string LaunchGateHint => IsBusy ? "检测或修复中，暂时锁定启动按钮"
@@ -168,6 +177,7 @@ namespace ClaudeEnvGuard.ViewModels
             OnPropertyChanged(nameof(IsBusy));
             RunQuickCommand.RaiseCanExecuteChanged();
             RunDeepWebRtcCommand.RaiseCanExecuteChanged();
+            RunUdpCommand.RaiseCanExecuteChanged();
             FixItemCommand.RaiseCanExecuteChanged();
             RestoreBeijingTzCommand.RaiseCanExecuteChanged();
             CopyReportCommand.RaiseCanExecuteChanged();
@@ -251,6 +261,37 @@ namespace ClaudeEnvGuard.ViewModels
             {
                 IsQuickRunning = false;
             }
+        }
+
+        internal async Task RunUdpAsync()
+        {
+            if (!CanRunUdp) return;
+
+            // The quick scan owns this baseline. Its next run cancels any outstanding UDP probe.
+            var token = _quickCts!.Token;
+            var item = _itemMap["udp_relay"];
+            item.Apply(new CheckItemResult
+            {
+                Id = item.Id, Title = item.Title, Category = item.Category,
+                Status = CheckStatus.Running, Summary = "正在探测 UDP STUN，不影响启动…",
+                Detail = EnvParsers.FormatEvidence("Cloudflare / Google STUN", "检测中", "等待 STUN 响应。")
+            });
+            CheckItemResult result;
+            try
+            {
+                result = await _runUdp(_lastContext!, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                result = new CheckItemResult
+                {
+                    Id = item.Id, Title = item.Title, Category = item.Category,
+                    Status = CheckStatus.Unknown, Summary = "UDP 诊断未完成，可重新检测",
+                    Detail = EnvParsers.FormatEvidence("Cloudflare / Google STUN", ex.GetType().Name, "无法核实 UDP 出口。")
+                };
+            }
+            if (!token.IsCancellationRequested) item.Apply(result);
         }
 
         internal async Task RunDeepWebRtcAsync()
@@ -340,7 +381,7 @@ namespace ClaudeEnvGuard.ViewModels
 
         private void RefreshSummaryBanner(EnvContext? ctx, TimeSpan? elapsed)
         {
-            var all = _itemMap.Values.ToList();
+            var all = _itemMap.Values.Where(x => x.Category != CheckCategory.OptionalDiagnostic).ToList();
             var fails = all.Count(x => x.Status == CheckStatus.Fail);
             _unresolvedRedLines = all.Count(x => CheckItemResult.IsUnresolved(x.Category, x.Status));
             var warns = all.Count(x => x.Status == CheckStatus.Warn
