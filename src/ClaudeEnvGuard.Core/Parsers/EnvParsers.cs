@@ -68,7 +68,7 @@ namespace ClaudeEnvGuard.Core.Parsers
             return new CloudflareTraceData { Ip = ip, Loc = loc, Colo = colo };
         }
 
-        public static IpApiData ParseIpApiJson(string json)
+        public static IpApiData ParseIpApiJson(string json, string? expectedIp = null)
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
@@ -77,8 +77,13 @@ namespace ClaudeEnvGuard.Core.Parsers
                 return new IpApiData { Success = false };
 
             static string Str(JsonElement r, string name) => r.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.String ? (e.GetString() ?? "") : "";
-            static bool Bool(JsonElement r, string name) => r.TryGetProperty(name, out var e) && (e.ValueKind == JsonValueKind.True || e.ValueKind == JsonValueKind.False) && e.GetBoolean();
-            static int Int(JsonElement r, string name) => r.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var v) ? v : 0;
+            static bool? Bool(JsonElement r, string name) => r.TryGetProperty(name, out var e) &&
+                (e.ValueKind == JsonValueKind.True || e.ValueKind == JsonValueKind.False) ? e.GetBoolean() : null;
+            static int? Int(JsonElement r, string name) => r.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var v) ? v : null;
+
+            if (expectedIp != null && (!IPAddress.TryParse(expectedIp, out var expected)
+                || !IPAddress.TryParse(Str(root, "query"), out var actual) || !actual.Equals(expected)))
+                return new IpApiData { Success = false };
 
             return new IpApiData
             {
@@ -156,7 +161,7 @@ namespace ClaudeEnvGuard.Core.Parsers
             {
                 return new DnsLeakAssessment
                 {
-                    Status = CheckStatus.Warn,
+                    Status = CheckStatus.Unknown,
                     Summary = "未捕获到 DNS 记录（可重试或运行 WebRTC 深度检测）",
                     Detail = FormatEvidence(
                         source,
@@ -189,23 +194,33 @@ namespace ClaudeEnvGuard.Core.Parsers
                 };
             }
 
-            if (!string.IsNullOrWhiteSpace(expectedCountryCode))
+            if (string.IsNullOrWhiteSpace(expectedCountryCode) || !Regex.IsMatch(expectedCountryCode.Trim(), "^[a-zA-Z]{2}$")
+                || entries.Any(e =>
+                !IPAddress.TryParse(e.Ip, out _) || !Regex.IsMatch(e.Country, "^[a-zA-Z]{2}$")))
             {
-                var expected = expectedCountryCode.Trim().ToUpperInvariant();
-                if (!countries.Contains(expected) || countries.Count > 1)
+                return new DnsLeakAssessment
                 {
-                    return new DnsLeakAssessment
-                    {
-                        Status = CheckStatus.Warn,
-                        Summary = $"0 中国 DNS，但 DNS 地区 [{string.Join(", ", countries)}] 与出口国 [{expected}] 不完全一致",
-                        Detail = FormatEvidence(
-                            source,
-                            observed + $"\n  期望出口国家：[{expected}]",
-                            "未检出国内 DNS，但权威 DNS 所在国家与出口 IP 国家不完全一致（可能由 #自动选择 绑死 DNS 或主组与 Claude-US 分流跨区所致），标为提示。"),
-                        TotalCount = entries.Count,
-                        CnCount = 0
-                    };
-                }
+                    Status = CheckStatus.Unknown,
+                    Summary = "DNS 记录或出口国家信息不完整，无法确认",
+                    Detail = FormatEvidence(source, observed, "需要有效 DNS 地址、国家码及出口国家才能核对。"),
+                    TotalCount = entries.Count
+                };
+            }
+
+            var expected = expectedCountryCode.Trim().ToUpperInvariant();
+            if (!countries.Contains(expected) || countries.Count > 1)
+            {
+                return new DnsLeakAssessment
+                {
+                    Status = CheckStatus.Warn,
+                    Summary = $"0 中国 DNS，但 DNS 地区 [{string.Join(", ", countries)}] 与出口国 [{expected}] 不完全一致",
+                    Detail = FormatEvidence(
+                        source,
+                        observed + $"\n  期望出口国家：[{expected}]",
+                        "未检出国内 DNS，但权威 DNS 所在国家与出口 IP 国家不完全一致（可能由 #自动选择 绑死 DNS 或主组与 Claude-US 分流跨区所致），标为提示。"),
+                    TotalCount = entries.Count,
+                    CnCount = 0
+                };
             }
 
             return new DnsLeakAssessment
@@ -451,11 +466,14 @@ namespace ClaudeEnvGuard.Core.Parsers
             try
             {
                 using var doc = JsonDocument.Parse(settingsJson);
-                if (doc.RootElement.TryGetProperty("env", out var envEl) && envEl.ValueKind == JsonValueKind.Object)
+                if (doc.RootElement.TryGetProperty("env", out var envEl))
                 {
                     foreach (var prop in envEl.EnumerateObject())
                     {
-                        if (prop.Value.ValueKind != JsonValueKind.String) continue;
+                        if (!prop.Name.Equals("ANTHROPIC_BASE_URL", StringComparison.OrdinalIgnoreCase)
+                            && !prop.Name.Equals("HTTP_PROXY", StringComparison.OrdinalIgnoreCase)
+                            && !prop.Name.Equals("HTTPS_PROXY", StringComparison.OrdinalIgnoreCase)
+                            && !prop.Name.Equals("ALL_PROXY", StringComparison.OrdinalIgnoreCase)) continue;
                         var val = prop.Value.GetString()?.Trim();
                         if (string.IsNullOrWhiteSpace(val)) continue;
 
@@ -463,16 +481,17 @@ namespace ClaudeEnvGuard.Core.Parsers
                         {
                             baseUrl = val;
                         }
-                        else if (prop.Name.Equals("HTTP_PROXY", StringComparison.OrdinalIgnoreCase)
-                            || prop.Name.Equals("HTTPS_PROXY", StringComparison.OrdinalIgnoreCase)
-                            || prop.Name.Equals("ALL_PROXY", StringComparison.OrdinalIgnoreCase))
+                        else
                         {
-                            proxies.Add($"{prop.Name}={val}");
+                            proxies.Add(prop.Name);
                         }
                     }
                 }
             }
-            catch { }
+            catch (Exception ex) when (ex is JsonException || ex is InvalidOperationException)
+            {
+                return new ClaudeCliConfigSummary { SettingsFileFound = true, Invalid = true };
+            }
 
             return new ClaudeCliConfigSummary
             {
@@ -538,6 +557,33 @@ namespace ClaudeEnvGuard.Core.Parsers
             @"美国|美西|美东|🇺🇸|\bUS\b|United\s*States|America|California|Oregon|Los\s*Angeles|San\s*Jose|Seattle|New\s*York|Dallas|Chicago|Silicon|Phoenix|Miami",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+        // Only accept a flat list of scalar node names / endpoints. Reject unsupported YAML shapes.
+        private static bool ReadInlineList(string value, Action<string> add)
+        {
+            if (!value.StartsWith("[") || !value.EndsWith("]")) return false;
+            char quote = '\0';
+            int start = 1;
+            for (int i = 1; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (quote != '\0')
+                {
+                    if (c == '\\' && quote == '"') i++;
+                    else if (c == quote) quote = '\0';
+                }
+                else if (c == '\'' || c == '"') quote = c;
+                else if (c == '[' || c == '{' || c == '}' || (c == ']' && i != value.Length - 1)) return false;
+                else if (c == ',' || c == ']')
+                {
+                    var token = value.Substring(start, i - start).Trim().Trim('\'', '"');
+                    if (string.IsNullOrWhiteSpace(token)) return false;
+                    add(token);
+                    start = i + 1;
+                }
+            }
+            return quote == '\0' && start == value.Length;
+        }
+
         public static ClashConfigAuditSummary AuditClashConfig(string? yamlContent)
         {
             if (string.IsNullOrWhiteSpace(yamlContent))
@@ -555,8 +601,26 @@ namespace ClaudeEnvGuard.Core.Parsers
             bool inClaudeGroup = false;
             bool inClaudeProxies = false;
 
-            foreach (var raw in lines)
+            bool hasNameserver = false, unsupportedList = false;
+            void AddServer(string value)
             {
+                hasNameserver |= !string.IsNullOrWhiteSpace(value);
+                hasAutoSelectDns |= value.Contains("#自动选择", StringComparison.OrdinalIgnoreCase)
+                    || value.Contains("#auto", StringComparison.OrdinalIgnoreCase)
+                    || value.Contains("#故障转移", StringComparison.OrdinalIgnoreCase);
+                hasDomesticNs |= IsDomesticDohTemplate(value) || value.Equals("system", StringComparison.OrdinalIgnoreCase);
+            }
+
+            void AddNode(string node)
+            {
+                claudeUsNodes.Add(node);
+                if (!node.Equals("REJECT", StringComparison.OrdinalIgnoreCase) && !UsNodePattern.IsMatch(node))
+                    claudeUsPolluted.Add(node);
+            }
+
+            foreach (var line in lines)
+            {
+                var raw = Regex.Replace(line, @"\s+#.*$", "");
                 var trimmed = raw.TrimStart();
                 if (trimmed.StartsWith("#", StringComparison.Ordinal) || trimmed.Length == 0) continue;
 
@@ -582,20 +646,11 @@ namespace ClaudeEnvGuard.Core.Parsers
 
                         if (key == "ipv6" && bool.TryParse(val, out var bIpv6)) dnsIpv6 = bIpv6;
                         else if (key == "respect-rules" && bool.TryParse(val, out var bResp)) respectRules = bResp;
+                        else if (key == "nameserver" && val.Length > 0) unsupportedList |= !ReadInlineList(val, AddServer);
                     }
                     else if (dnsSub == "nameserver" && trimmed.StartsWith("-", StringComparison.Ordinal))
                     {
-                        var val = trimmed.TrimStart('-').Trim().Trim('\'', '"');
-                        if (val.Contains("#自动选择", StringComparison.OrdinalIgnoreCase)
-                            || val.Contains("#auto", StringComparison.OrdinalIgnoreCase)
-                            || val.Contains("#故障转移", StringComparison.OrdinalIgnoreCase))
-                        {
-                            hasAutoSelectDns = true;
-                        }
-                        if (IsDomesticDohTemplate(val) || val.Equals("system", StringComparison.OrdinalIgnoreCase))
-                        {
-                            hasDomesticNs = true;
-                        }
+                        AddServer(trimmed.Substring(1).Trim().Trim('\'', '"'));
                     }
                     else if (dnsSub == "nameserver-policy")
                     {
@@ -620,19 +675,18 @@ namespace ClaudeEnvGuard.Core.Parsers
                     }
                     if (inClaudeGroup)
                     {
-                        if (Regex.IsMatch(raw, @"^\s+proxies:\s*$"))
+                        if (trimmed.StartsWith("proxies:", StringComparison.Ordinal))
                         {
-                            inClaudeProxies = true;
+                            var value = trimmed.Substring("proxies:".Length).Trim();
+                            inClaudeProxies = value.Length == 0;
+                            if (!inClaudeProxies) unsupportedList |= !ReadInlineList(value, AddNode);
                             continue;
                         }
+                        if (trimmed.StartsWith("use:", StringComparison.Ordinal) || trimmed.StartsWith("include-all: true", StringComparison.Ordinal))
+                            unsupportedList = true;
                         if (inClaudeProxies && trimmed.StartsWith("-", StringComparison.Ordinal))
                         {
-                            var node = trimmed.TrimStart('-').Trim().Trim('\'', '"');
-                            claudeUsNodes.Add(node);
-                            var isReject = node.Equals("REJECT", StringComparison.OrdinalIgnoreCase);
-                            var isUs = UsNodePattern.IsMatch(node);
-                            if (!isReject && !isUs)
-                                claudeUsPolluted.Add(node);
+                            AddNode(trimmed.Substring(1).Trim().Trim('\'', '"'));
                         }
                         else if (inClaudeProxies && Regex.IsMatch(raw, @"^\s+[a-zA-Z0-9_-]+:"))
                         {
@@ -656,6 +710,9 @@ namespace ClaudeEnvGuard.Core.Parsers
                 Found = true,
                 DnsIpv6 = dnsIpv6,
                 RespectRules = respectRules,
+                HasNameserver = hasNameserver,
+                UnsupportedList = unsupportedList || (!hasClaudeUsGroup &&
+                    (hasClaudeUsRules || hasClaudeUsDnsPolicy || Regex.IsMatch(yamlContent, @"(?im)^(?!\s*#).*name:\s*['""]?Claude-US\b"))),
                 HasAutoSelectDnsBinding = hasAutoSelectDns,
                 HasDomesticDefaultNameserver = hasDomesticNs,
                 HasClaudeUsGroup = hasClaudeUsGroup,
@@ -730,7 +787,8 @@ namespace ClaudeEnvGuard.Core.Parsers
                 {
                     foreach (var prop in root.EnumerateObject())
                     {
-                        if (prop.Value.ValueKind == JsonValueKind.Object && IPAddress.TryParse(prop.Name, out _))
+                        if (prop.Value.ValueKind == JsonValueKind.Object && IPAddress.TryParse(ip, out var expected)
+                            && IPAddress.TryParse(prop.Name, out var actual) && expected.Equals(actual))
                         {
                             ipObj = prop.Value;
                             found = true;
@@ -743,7 +801,12 @@ namespace ClaudeEnvGuard.Core.Parsers
                     return new ProxyCheckData { Success = false, Status = status, Message = string.IsNullOrWhiteSpace(msg) ? "响应中未包含 IP 记录" : msg };
 
                 static string Str(JsonElement r, string name) => r.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.String ? (e.GetString() ?? "") : "";
-                static bool YesNo(JsonElement r, string name) => string.Equals(Str(r, name), "yes", StringComparison.OrdinalIgnoreCase);
+                static bool? YesNo(JsonElement r, string name) => Str(r, name).ToLowerInvariant() switch
+                {
+                    "yes" => true,
+                    "no" => false,
+                    _ => null
+                };
                 static int? IntOpt(JsonElement r, string name) => r.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var v) ? v : (int?)null;
 
                 int? devAddr = null;
@@ -761,6 +824,7 @@ namespace ClaudeEnvGuard.Core.Parsers
                     if (!string.IsNullOrWhiteSpace(n)) opName = n;
                 }
 
+                var risk = IntOpt(ipObj, "risk");
                 return new ProxyCheckData
                 {
                     Success = true,
@@ -769,8 +833,8 @@ namespace ClaudeEnvGuard.Core.Parsers
                     Proxy = YesNo(ipObj, "proxy"),
                     Vpn = YesNo(ipObj, "vpn"),
                     Type = Str(ipObj, "type"),
-                    Risk = IntOpt(ipObj, "risk"),
-                    DeviceAddress = devAddr,
+                    Risk = risk is >= 0 and <= 100 ? risk : null,
+                    DeviceAddress = devAddr >= 0 ? devAddr : null,
                     DeviceSubnet = devSubnet,
                     OperatorName = opName,
                     Asn = Str(ipObj, "asn"),
@@ -795,16 +859,17 @@ namespace ClaudeEnvGuard.Core.Parsers
                               || data.Message.Contains("exhausted", StringComparison.OrdinalIgnoreCase);
                 var sum = isLimit
                     ? "proxycheck.io 免 Key 每日限额已满（同出口今日查询过多，跳过）"
-                    : $"proxycheck.io 暂不可用（{data.Status}，跳过）";
+                    : "proxycheck.io 未返回可用的目标 IP 记录（跳过）";
                 var det = FormatEvidence(
                     source,
-                    $"IP={ip} · status={data.Status} · message={(string.IsNullOrWhiteSpace(data.Message) ? "无" : data.Message)}",
+                    $"IP={ip} · 响应状态={(isLimit ? "受限" : "无有效 IP 记录")}",
                     "免 Key 接口每 IP 每日限 100 次查询，受限或异常时自动降级为信息提示，不误报红线；若刚切节点即限额已满，通常说明该共享出口今日已有大量用户查询过 proxycheck.io。");
                 return (CheckStatus.Info, sum, det);
             }
 
-            var vpnStr = data.Vpn ? "是" : "否";
-            var proxyStr = data.Proxy ? "是" : "否";
+            static string Flag(bool? flag) => flag.HasValue ? (flag.Value ? "是" : "否") : "未知";
+            var vpnStr = Flag(data.Vpn);
+            var proxyStr = Flag(data.Proxy);
             var riskStr = data.Risk.HasValue ? $"{data.Risk.Value}/100" : "--";
             var devStr = data.DeviceAddress.HasValue
                 ? $"单IP {data.DeviceAddress.Value} / 网段 {(data.DeviceSubnet?.ToString() ?? "--")}"
@@ -815,7 +880,7 @@ namespace ClaudeEnvGuard.Core.Parsers
             CheckStatus status;
             string verdict;
             string basis;
-            if (data.Vpn || data.Proxy)
+            if (data.Vpn == true || data.Proxy == true)
             {
                 status = CheckStatus.Fail;
                 verdict = $"被标为公开代理/VPN（VPN={vpnStr} · Proxy={proxyStr}{opPart}）· 风险分 {riskStr} · 估算设备：{devStr}";
@@ -824,7 +889,7 @@ namespace ClaudeEnvGuard.Core.Parsers
             else if (data.Risk.HasValue && data.Risk.Value >= 67)
             {
                 status = CheckStatus.Fail;
-                verdict = $"风险分偏高 {riskStr} · VPN=否 · Proxy=否 · 估算设备：{devStr}{typePart}";
+                verdict = $"风险分偏高 {riskStr} · VPN={vpnStr} · Proxy={proxyStr} · 估算设备：{devStr}{typePart}";
                 basis = "规则：风险分 >= 67 判定高风险（普通机房基准通常为 33，50~66 为提示，>= 67 为高风险）。";
             }
             else if ((data.DeviceAddress.HasValue && data.DeviceAddress.Value >= 20)
@@ -834,13 +899,19 @@ namespace ClaudeEnvGuard.Core.Parsers
                 var reason = data.DeviceAddress.HasValue && data.DeviceAddress.Value >= 20
                     ? $"估算单 IP 共享设备偏多（{data.DeviceAddress.Value} 台）"
                     : $"风险分中等偏高（{riskStr}）";
-                verdict = $"{reason} · VPN=否 · Proxy=否 · 估算设备：{devStr}{typePart}";
+                verdict = $"{reason} · VPN={vpnStr} · Proxy={proxyStr} · 估算设备：{devStr}{typePart}";
                 basis = "规则：单 IP 估算联网设备 >= 20 或风险分 50~66 标为提示（注：设备数为遥测估算值，不等于机场实时在线人数）。";
+            }
+            else if (!data.Vpn.HasValue || !data.Proxy.HasValue || !data.Risk.HasValue || !data.DeviceAddress.HasValue)
+            {
+                status = CheckStatus.Info;
+                verdict = $"数据不完整，无法确认 · VPN={vpnStr} · Proxy={proxyStr} · 风险分 {riskStr} · 估算设备：{devStr}";
+                basis = "代理标记、风险分或单 IP 估算设备数缺失，仅展示已有数据。";
             }
             else
             {
                 status = CheckStatus.Ok;
-                verdict = $"VPN=否 · Proxy=否 · 风险分 {riskStr} · 估算设备：{devStr}{typePart}";
+                verdict = $"VPN={vpnStr} · Proxy={proxyStr} · 风险分 {riskStr} · 估算设备：{devStr}{typePart}";
                 basis = "规则：vpn=no、proxy=no、风险分 < 50 且单 IP 估算设备 < 20 判定通过（注：设备数为遥测估算值，0 不代表绝对独享）。";
             }
 
@@ -860,14 +931,30 @@ namespace ClaudeEnvGuard.Core.Parsers
         public static (CheckStatus Status, string Summary, string Detail) EvaluateGeoIpConsistency(
             string? cfLoc,
             string? ipApiCountry,
-            string? proxyCheckCountry)
+            string? proxyCheckCountry,
+            bool separateIpv6 = false)
         {
-            const string source = "三库国家码交叉比对（claude.ai/cdn-cgi/trace + ip-api.com + proxycheck.io，零额外请求）";
+            var source = "三库国家码交叉比对（claude.ai/cdn-cgi/trace + ip-api.com + proxycheck.io，零额外请求）";
             var sources = new List<(string Name, string Code)>();
             if (!string.IsNullOrWhiteSpace(cfLoc)) sources.Add(("Cloudflare", cfLoc.Trim().ToUpperInvariant()));
             if (!string.IsNullOrWhiteSpace(ipApiCountry)) sources.Add(("ip-api", ipApiCountry.Trim().ToUpperInvariant()));
             if (!string.IsNullOrWhiteSpace(proxyCheckCountry)) sources.Add(("proxycheck", proxyCheckCountry.Trim().ToUpperInvariant()));
 
+            var restricted = sources.Where(s => IsUnsupportedRegion(s.Code)).ToList();
+            if (restricted.Count > 0)
+            {
+                var hits = string.Join("、", restricted.Select(s => $"{s.Name}={s.Code}"));
+                return (CheckStatus.Fail, $"GeoIP 命中受限地区（{hits}）",
+                    FormatEvidence(source, hits, "任一来源命中受限地区即判定高风险，无需等待跨库比对。"));
+            }
+
+            if (separateIpv6)
+            {
+                sources.RemoveAll(s => s.Name == "Cloudflare");
+                source = $"仅比对同一 IPv4 的 ip-api 和 proxycheck，Cloudflare IPv6 地区 {cfLoc} 单独检查";
+            }
+
+            sources.RemoveAll(s => !Regex.IsMatch(s.Code, "^[A-Z]{2}$"));
             if (sources.Count < 2)
             {
                 var single = sources.Count == 1 ? $"{sources[0].Name}={sources[0].Code}" : "无";
@@ -878,7 +965,6 @@ namespace ClaudeEnvGuard.Core.Parsers
 
             var tagList = string.Join(" · ", sources.Select(s => $"{s.Name}={s.Code}"));
             var distinct = sources.Select(s => s.Code).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var unsupportedSources = sources.Where(s => IsUnsupportedRegion(s.Code)).ToList();
 
             if (distinct.Count == 1)
             {
@@ -887,14 +973,6 @@ namespace ClaudeEnvGuard.Core.Parsers
                 return (CheckStatus.Ok,
                     $"{label} [{code}]（{tagList}）",
                     FormatEvidence(source, tagList, "参与比对的各 GeoIP 数据库返回国家码完全一致且为受支持地区，未发现跨国广播 IP 归属分歧，判定通过。"));
-            }
-
-            if (unsupportedSources.Count > 0)
-            {
-                var badPart = string.Join("、", unsupportedSources.Select(s => $"{s.Name}={s.Code}"));
-                return (CheckStatus.Fail,
-                    $"检测到跨国广播 IP 且包含受限地区（{tagList}）",
-                    FormatEvidence(source, $"{tagList}（命中受限地区：{badPart}）", "规则：任一 GeoIP 库将该 IP 归属到 Claude 不支持地区即判定高风险，容易触发 403 或 KYC，建议更换原生归属一致节点。"));
             }
 
             return (CheckStatus.Warn,
@@ -907,15 +985,15 @@ namespace ClaudeEnvGuard.Core.Parsers
             EgressSnapshot current,
             string? storePath = null)
         {
-            var source = $"本机历史基准文件（{(string.IsNullOrWhiteSpace(storePath) ? "%LOCALAPPDATA%\\ClaudeEnvGuard\\egress-history.json" : storePath)}）";
+            const string source = "本机出口历史 egress-history.json";
             var currCountry = (current.CountryCode ?? "").Trim().ToUpperInvariant();
             var currRegion = !string.IsNullOrWhiteSpace(current.RegionCity) ? current.RegionCity : (string.IsNullOrWhiteSpace(currCountry) ? "未知地区" : currCountry);
 
             if (previous == null || string.IsNullOrWhiteSpace(previous.ExitIp))
             {
                 return (CheckStatus.Info,
-                    $"首次记录基准出口：{current.ExitIp}（{currRegion}），下次体检起自动监测漂移",
-                    FormatEvidence(source, $"本次写入基准：IP={current.ExitIp} · 地区={currRegion}", "本机尚无历史出口记录，首次写入后下次体检即可自动监测静默换 IP 或跨国漂移。"));
+                    $"首次比对，未取得上次出口基准（{currRegion}）",
+                    FormatEvidence(source, $"本次 IP={current.ExitIp} · 地区={currRegion}", "未取得可用历史记录，无法判断漂移。"));
             }
 
             var prevCountry = (previous.CountryCode ?? "").Trim().ToUpperInvariant();
@@ -942,11 +1020,10 @@ namespace ClaudeEnvGuard.Core.Parsers
                     FormatEvidence(source, obsBase, $"两次均为 IPv6 且同属 {currPrefix32} 网段，属远端服务端同池动态分配，标为信息提示。"));
             }
 
-            var isCrossCountry = !string.IsNullOrWhiteSpace(prevCountry)
-                                 && !string.IsNullOrWhiteSpace(currCountry)
-                                 && !string.Equals(prevCountry, currCountry, StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(prevCountry) || string.IsNullOrWhiteSpace(currCountry))
+                return (CheckStatus.Info, "出口 IP 已变化，地区数据不足", FormatEvidence(source, obsBase, "无法核实是否跨国漂移。"));
 
-            if (isCrossCountry)
+            if (!string.Equals(prevCountry, currCountry, StringComparison.OrdinalIgnoreCase))
             {
                 var status = elapsed.TotalHours < 24 ? CheckStatus.Warn : CheckStatus.Info;
                 var prefix = elapsed.TotalHours < 24
@@ -954,7 +1031,7 @@ namespace ClaudeEnvGuard.Core.Parsers
                     : $"出口已跨国变更（距上次 {elapsedText}）";
                 var basis = elapsed.TotalHours < 24
                     ? "规则：24 小时内发生跨国出口变更标为提示（短时间高频跨国跳 IP 易触发 Claude 风控/人机验证；若非主动换区请检查 Clash 节点）。"
-                    : "规则：距上次已超 24 小时发生跨国变更，记录为信息提示（已更新基准）。";
+                    : "规则：距上次已超 24 小时发生跨国变更，记录为信息提示。";
                 return (status,
                     $"{prefix}：{prevCountry} ({previous.ExitIp}) → {currCountry} ({current.ExitIp})",
                     FormatEvidence(source, obsBase, basis));

@@ -10,7 +10,8 @@ namespace ClaudeEnvGuard.Core.Models
         Ok,
         Info,
         Warn,
-        Fail
+        Fail,
+        Unknown
     }
 
     public enum CheckCategory
@@ -38,11 +39,17 @@ namespace ClaudeEnvGuard.Core.Models
         public string Title { get; init; } = "";
         public CheckCategory Category { get; init; }
         public CheckStatus Status { get; init; } = CheckStatus.Pending;
-        public string Summary { get; init; } = "";
-        public string Detail { get; init; } = "";
+        private readonly string _summary = "";
+        private readonly string _detail = "";
+        public string Summary { get => _summary; init => _summary = DiagnosticText.Redact(value); }
+        public string Detail { get => _detail; init => _detail = DiagnosticText.Redact(value); }
         public FixActionType FixAction { get; init; } = FixActionType.None;
         public string FixLabel { get; init; } = "";
         public string? FixPayload { get; init; }
+
+        public static bool IsUnresolved(CheckCategory category, CheckStatus status) =>
+            status is CheckStatus.Running or CheckStatus.Pending ||
+            (category == CheckCategory.RedLine && status == CheckStatus.Unknown);
     }
 
     public sealed class EnvContext
@@ -77,12 +84,15 @@ namespace ClaudeEnvGuard.Core.Models
         public string RegionName { get; init; } = "";
         public string City { get; init; } = "";
         public string Timezone { get; init; } = "";
-        public int OffsetSeconds { get; init; }
+        public int? OffsetSeconds { get; init; }
         public string Isp { get; init; } = "";
         public string As { get; init; } = "";
-        public bool Mobile { get; init; }
-        public bool Proxy { get; init; }
-        public bool Hosting { get; init; }
+        public bool? Mobile { get; init; }
+        public bool? Proxy { get; init; }
+        public bool? Hosting { get; init; }
+        public CheckStatus ReputationStatus => Proxy == true ? CheckStatus.Fail
+            : !Proxy.HasValue || !Hosting.HasValue || !Mobile.HasValue || CountryCode.Length != 2 ? CheckStatus.Unknown
+            : Hosting == true ? CheckStatus.Info : CheckStatus.Ok;
     }
 
     public sealed class BashWsDnsEntry
@@ -99,6 +109,13 @@ namespace ClaudeEnvGuard.Core.Models
         public string Detail { get; init; } = "";
         public int TotalCount { get; init; }
         public int CnCount { get; init; }
+        public string ShortSummary => Status switch
+        {
+            CheckStatus.Fail => $"DNS 泄露 ({CnCount} CN)",
+            CheckStatus.Ok => $"DNS 未检出国内解析器 ({TotalCount} 条)",
+            CheckStatus.Warn => "DNS 地区不一致",
+            _ => "DNS 无法确认"
+        };
     }
 
     public sealed class ChromeConfigSummary
@@ -128,6 +145,7 @@ namespace ClaudeEnvGuard.Core.Models
     public sealed class ClaudeCliConfigSummary
     {
         public bool SettingsFileFound { get; init; }
+        public bool Invalid { get; init; }
         public string? SettingsBaseUrl { get; init; }
         public List<string> SettingsProxyEntries { get; init; } = new();
     }
@@ -137,6 +155,8 @@ namespace ClaudeEnvGuard.Core.Models
         public bool Found { get; init; }
         public bool? DnsIpv6 { get; init; }
         public bool? RespectRules { get; init; }
+        public bool HasNameserver { get; init; }
+        public bool UnsupportedList { get; init; }
         public bool HasAutoSelectDnsBinding { get; init; }
         public bool HasDomesticDefaultNameserver { get; init; }
         public bool HasClaudeUsGroup { get; init; }
@@ -151,8 +171,8 @@ namespace ClaudeEnvGuard.Core.Models
         public bool Success { get; init; }
         public string Status { get; init; } = "";
         public string Message { get; init; } = "";
-        public bool Proxy { get; init; }
-        public bool Vpn { get; init; }
+        public bool? Proxy { get; init; }
+        public bool? Vpn { get; init; }
         public string Type { get; init; } = "";
         public int? Risk { get; init; }
         public int? DeviceAddress { get; init; }

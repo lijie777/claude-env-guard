@@ -238,7 +238,7 @@
         <!-- Row 2: Grouped Check Lists -->
         <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
             <StackPanel>
-                <TextBlock Text="红线防泄露（开始 Claude 任务前必须为绿）"
+                <TextBlock Text="红线防泄露（高风险或未确认时锁定启动）"
                            Foreground="#F87171" FontSize="12.5" FontWeight="SemiBold"
                            Margin="2,2,0,8" />
                 <ItemsControl ItemsSource="{Binding RedLineItems}" ItemTemplate="{StaticResource CheckItemCardTemplate}" />

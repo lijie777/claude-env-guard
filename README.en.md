@@ -59,7 +59,8 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
   - **Automatic Quick Scan (19 concurrent checks, ~5–14s)**: Runs on startup with progressive per-card updates and built-in cold-start retry handling.
   - **On-Demand Deep Browser Check (~10–12s)**: Launches your local Chrome or Edge in `--headless=new` mode using native `ClientWebSocket` CDP (no Playwright or Electron bundle), inspects live WebRTC, DNS, browser IPv6 probes on `https://ipleak.net`, and live `Intl` timezone/languages, then cleanly shuts down via `Browser.close` with zero temp directory leftovers.
 - **Safe, Reversible One-Click Fixes**: Starts with standard user privileges (no annoying UAC prompt on launch). Elevates on demand (`runas`) only when you click an admin fix, with strict system whitelists for timezone IDs and network adapter names.
-- **Red-Line Gated Quick Launch**: Modern dark dashboard grouped into *Red-Line Leak Prevention*, *IP Reputation & Environment Consistency*, and *Local Compatibility*. Once quick checks finish with **0 high-risk failures**, the top bar unlocks emerald-green **Open claude.ai** and **Launch Claude Code CLI** buttons (automatically locked whenever a red-line failure is detected). Every check card and the copied text report include structured **Source / Observed Data / Verdict Criteria** evidence.
+- **Launch checks** require a completed quick scan, no high-risk findings and no unresolved red-line checks. Scans and fixes temporarily lock both launch buttons and report copying. Warnings, informational items and an unstarted browser scan do not block launch. A failed or inconclusive browser check requires a new deep scan.
+- **Evidence and reporting** include the source, observations and verdict criteria for all 20 items, including skipped checks. Reports omit proxy credentials, URL queries, user profile paths and the internal host check’s hostname and addresses. Review the public egress IP, location and DNS information before sharing.
 
 ---
 
@@ -71,15 +72,15 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 | :--- | :--- | :--- | :--- |
 | **Red-Line** | **Claude Region & Cloudflare Trace** | `GET https://claude.ai/cdn-cgi/trace` (with cold-start retry & independent `api.ipify.org` fallback) | Unsupported `loc` (`CN/HK/MO/RU/BY/KP/IR/SY/CU`) or unreachable → `FAIL`; supported region → `OK` |
 | **Red-Line** | **Anthropic API Backend & WAF Check** | Probes `https://api.anthropic.com/v1/messages` to verify JSON backend reachability, `CF-RAY`, and latency | `application/json` with no `cf-mitigated` → `OK`; `403` / `cf-mitigated` / unreachable → `FAIL` |
-| **Red-Line** | **DNS Leak & Region Consistency** | 5 concurrent random subdomain probes against `bash.ws` (with empty-result re-poll) | Any `CN` resolver → `FAIL`; 0 `CN` but resolver country differs from egress country → `WARN`; all match → `OK` |
-| **Red-Line** | **IPv6 Leak Detection** | Probes `https://api6.ipify.org?format=json` (5s timeout) | Unreachable → `OK` (no IPv6 leak); reachable → `WARN` (with one-click physical NIC IPv6 disable) |
+| **Red-Line** | **DNS Leak & Region Consistency** | 5 concurrent random subdomain probes against `bash.ws` (with empty-result re-poll) | Any `CN` resolver → `FAIL`; 0 `CN` but resolver country differs from egress country → `WARN`; all match → `OK`, missing DNS evidence → `UNKNOWN` |
+| **Red-Line** | **IPv6 Leak Detection** | Probes `https://api6.ipify.org?format=json` (5s timeout) | Explicit network unreachable or unsupported address family → `OK`, valid IPv6 → `WARN`, timeouts and other invalid results → `UNKNOWN` |
 | **Red-Line** | **TUN Adapter & Clash Strict Route** | Inspects active TUN adapters (`Meta/Mihomo/Clash/Wintun`) and `tun.strict-route` in `clash-verge.yaml` | Active TUN + `strict-route: true` → `OK`; missing TUN or `strict-route: false` → `WARN` |
-| **Red-Line** | **Clash DNS & Kill-Switch Config Audit** | Audits `clash-verge.yaml` for `dns.ipv6`, `respect-rules`, `#auto-select`/domestic `nameserver`, and `Claude-US` group purity | Clean DNS & pure US+`REJECT` `Claude-US` → `OK`; DNS misconfig → `WARN`; non-US/`DIRECT` inside `Claude-US` → `FAIL` |
+| **Red-Line** | **Clash DNS & Kill-Switch Config Audit** | Audits `clash-verge.yaml` for `dns.ipv6`, `respect-rules`, `#auto-select`/domestic `nameserver`, and `Claude-US` group purity | Clean DNS & pure US+`REJECT` `Claude-US` → `OK`; missing key fields, unsupported lists or a configured group missing nodes or REJECT → `UNKNOWN` (block and inline lists supported, static name checks only); non-US/`DIRECT` inside `Claude-US` → `FAIL` |
 | **Red-Line** | **Windows Smart Multi-Homed DNS** | Reads `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | Value `1` → `OK`; unset or `0` → `WARN` |
 | **IP & Env** | **IP Geolocation, ASN Type & Proxy Flag** | Queries `ip-api.com` (with retry; automatically checks `ExitIpv4` on dual-stack IPv6 nodes) for country/city, ASN, `hosting`, `mobile`, `proxy` | `proxy=true` → `FAIL`; `hosting=true` → `INFO`; residential/mobile → `OK` |
 | **IP & Env** | **Scamalytics Fraud Score** | Extracts `Fraud Score` from `https://scamalytics.com/ip/{ip}` | `<= 25` → `OK`; `26–60` → `WARN`; `> 60` → `FAIL`; rate-limited → `INFO` |
-| **IP & Env** | **Multi-Source Proxy/VPN & Shared Device Estimate (`proxycheck.io`)** | Queries keyless `proxycheck.io` v2 (`vpn=3&asn=1&risk=2`) for independent `vpn`/`proxy` flags, risk score, operator, and `devices` estimate | `vpn=yes`/`proxy=yes` or `risk >= 67` → `FAIL`; single-IP device estimate `>= 20` or `risk 50–66` → `WARN`; otherwise → `OK`; quota/timeout → `INFO` (*telemetry estimate, not live proxy user count*) |
-| **IP & Env** | **Multi-DB GeoIP Consistency (Broadcast IP Check)** | Zero-extra-request cross-check of country codes across Cloudflare `loc`, `ip-api`, and `proxycheck.io` | All match → `OK`; cross-country divergence (likely broadcast IP) → `WARN`; any source reports unsupported region → `FAIL` |
+| **IP & Env** | **Multi-Source Proxy/VPN & Shared Device Estimate (`proxycheck.io`)** | Queries keyless `proxycheck.io` v2 (`vpn=3&asn=1&risk=2`) for independent `vpn`/`proxy` flags, risk score, operator, and `devices` estimate | `vpn=yes`/`proxy=yes` or `risk >= 67` → `FAIL`; single-IP device estimate `>= 20` or `risk 50–66` → `WARN`; otherwise with complete fields → `OK`, missing data or quota/timeout → `INFO` (*telemetry estimate, not live proxy user count*) |
+| **IP & Env** | **Multi-DB GeoIP Consistency (Broadcast IP Check)** | Zero-extra-request cross-check of country codes across Cloudflare `loc`, `ip-api`, and `proxycheck.io` | Any restricted region → `FAIL` first. Only compare sources for the same IP. Agreement → `OK`, divergence → `WARN`, insufficient coverage → `INFO` |
 | **IP & Env** | **Local Egress IP Drift History** | Compares current egress against `%LOCALAPPDATA%\ClaudeEnvGuard\egress-history.json` baseline | Unchanged → `OK`; same-country or same-`/32` IPv6 pool rotation → `INFO`; cross-country drift within 24h → `WARN` |
 | **IP & Env** | **Multi-Connection Egress Lock (Rotating Pool Check)** | Opens 3 fresh `Connection: close` TCP connections to `claude.ai/cdn-cgi/trace` to detect rotating exit pools | All 3 lock to same IP → `OK`; same-`/32` server IPv6 pool rotation → `WARN`; rotating IPv4 / multi-prefix pool → `FAIL` |
 | **IP & Env** | **System vs. Node Timezone Alignment** | Compares local UTC offset (DST-aware) against egress node `offset` | `0h` delta → `OK`; mismatch → `WARN` (with one-click sync) |
@@ -93,7 +94,7 @@ When using **Claude Web** and **Claude Code CLI** together on Windows behind a T
 
 | Category | Check | Method | Pass / Fail Criteria |
 | :--- | :--- | :--- | :--- |
-| **Red-Line** | **Browser WebRTC, `ipleak.net` DNS, IPv6 & Live `Intl` Timezone** | Local Chrome/Edge `--headless=new` with isolated temp profile + native CDP WebSocket verifying WebRTC, DNS, browser IPv6, and live `Intl` timezone/languages | Zero WebRTC/DNS/IPv6 leaks and browser timezone matches node → `OK`; browser timezone mismatch → `WARN`; any leak → `FAIL` |
+| **Red-Line** | **Browser WebRTC, `ipleak.net` DNS, IPv6 & Live `Intl` Timezone** | Local Chrome/Edge `--headless=new` with isolated temp profile + native CDP WebSocket verifying WebRTC, DNS, browser IPv6, and live `Intl` timezone/languages | Zero WebRTC/DNS/IPv6 leaks and browser timezone matches node → `OK`; browser timezone mismatch → `WARN`; any leak → `FAIL`, incomplete evidence or timeout → `UNKNOWN` |
 
 ---
 
@@ -105,7 +106,7 @@ ClaudeEnvGuard **never** modifies your proxy subscription URLs, node credentials
 | :--- | :--- | :---: | :--- |
 | **Disable Smart DNS & Refresh** | Sets `DisableSmartNameResolution = 1`, runs `gpupdate /target:computer /force`, and flushes DNS cache | Single UAC | Delete the registry value to restore Windows default |
 | **Sync Node Timezone** | Maps IANA timezone to Windows ID, runs `Set-TimeZone`, clears .NET timezone cache | Single UAC | Whitelisted against `TimeZoneInfo.GetSystemTimeZones()`; footer provides one-click restore to Beijing time |
-| **Disable Physical NIC IPv6** | Prompts confirmation, then disables `ms_tcpip6` on active physical adapters only | Single UAC | Adapter names validated against `NetworkInterface`; re-enable in adapter properties anytime |
+| **Disable Physical NIC IPv6** | Prompts confirmation, then disables `ms_tcpip6` on active physical adapters only | Single UAC | Recheck active physical adapters and verify each binding after the change; re-enable in adapter properties anytime |
 | **Disable System Proxy** | Sets `HKCU\...\Internet Settings\ProxyEnable = 0` | Standard | Preserves `ProxyServer` value for easy re-enabling |
 | **Clash Strict-Route Guide** | Brings Clash Verge to front and shows exact UI navigation path | Standard | Avoids GUI/config overwrite conflicts |
 | **Open Chrome Settings** | Opens the exact Chrome settings page (`security` / `content/location` / `languages`) matching the detected warning | Standard | Launches local Chrome settings only; never mutates user profile files directly |
@@ -131,7 +132,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# Run unit tests (86 offline assertions)
+# Run unit tests (146 offline assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Launch WPF GUI
@@ -234,7 +235,7 @@ claude-env-guard/
 │       ├── Styles/Theme.xaml                             # Slate Dark UI theme
 │       ├── ViewModels/                                   # Commands, item & main ViewModels
 │       └── Views/                                        # MainWindow.xaml / .cs
-└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (86 unit + live E2E)
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (146 unit + live E2E)
 ```
 
 ---
@@ -242,7 +243,7 @@ claude-env-guard/
 ## Running Tests
 
 ```powershell
-# Offline unit tests (86 assertions)
+# Offline unit tests (146 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Live end-to-end verification (hits live network endpoints + local headless Chrome)

@@ -59,7 +59,8 @@
   - **启动自动快速体检（并发执行，约 5～14 秒）**：19 项系统与网络指标并行探测，完成一项立刻刷新卡片。
   - **按需 WebRTC 深度检测（约 10～12 秒）**：直接驱动本机已安装的 Chrome / Edge 无头实例（原生 `ClientWebSocket` CDP 协议，无需 Playwright 或 Electron），一次实测 `https://ipleak.net` 的真实 WebRTC mDNS/公网 IP、浏览器端 DNS 列表、浏览器 IPv6 探针与真实 `Intl` 时区/语言，结束后通过 `Browser.close` 自动零残留清理。
 - **白名单可逆一键修复**：默认以**普通权限**启动（不弹烦人的 UAC 窗口）；仅点击需要管理员权限的修复按钮时按需触发单次 UAC 提权，所有修复项均经过系统白名单校验且完全可逆。
-- **现代深色仪表盘 + 红线门控启动条**：按「红线防泄露」「IP 信誉与环境一致性」「本地兼容项」三组分层展示；体检完成且 **0 红线失败** 后，顶部自动解锁翠绿色 **「打开 claude.ai」** 与 **「启动 Claude Code CLI」** 按钮（有高风险红项时自动锁定防误触）。点击任意卡片可展开/复制统一的 **`【数据来源】`/`【实测数据】`/`【判定依据】`** 三段式证据明细，「复制报告」同步导出全部 20 项完整依据。
+- **红线门控启动**：快速体检完成、没有高风险项且红线检测均有结论时，可以启动网页版或 CLI。检测或修复期间暂停启动和复制报告。普通提示、参考信息和未主动执行的 WebRTC 检测不阻断启动。如果已执行的深度检测失败或未确认，快速体检不能解除该限制，需要重新执行深度检测。
+- **检测详情与报告**：20 项检查分别展示【数据来源】【实测数据】【判定依据】，跳过或失败时说明原因。报告隐藏代理凭据、URL 查询参数、用户目录和内网检查中的域名与地址。仍包含公网出口 IP、地区和 DNS 等诊断信息，分享前请检查。
 
 ---
 
@@ -71,15 +72,15 @@
 | :--- | :--- | :--- | :--- |
 | **红线防泄露** | **Claude 接入地区与 Cloudflare 状态** | 请求 `https://claude.ai/cdn-cgi/trace` 解析 `ip`、`loc`、`colo` | `loc` 属于不支持地区（`CN/HK/MO/RU/BY/KP/IR/SY/CU`）或不可达 → `高风险`；受支持地区直通 → `通过` |
 | **红线防泄露** | **Anthropic API 后端直达与 WAF 拦截检测** | 探测 `https://api.anthropic.com/v1/messages` 验证穿透 Cloudflare 直达 JSON 后端 + `CF-RAY` 与延迟 | 返回 `application/json` 且无 `cf-mitigated` → `通过`；`403` / `cf-mitigated` / 不可达 → `高风险` |
-| **红线防泄露** | **DNS 泄露与跨区脱节检测** | 并发向 `bash.ws` 发送 5 组随机域名探测并读取权威 DNS 记录 | 检出任意中国 DNS → `高风险`；0 中国 DNS 但 DNS 国家与出口 IP 国家不一致 → `提示`；0 中国 DNS 且全部同国 → `通过` |
-| **红线防泄露** | **IPv6 泄露检测** | 探测 `https://api6.ipify.org?format=json`（5s 超时） | 不可达 → `通过`（无 IPv6 泄露）；可达 → `提示`（附带公网 IPv6 与关闭物理网卡 IPv6 按钮） |
+| **红线防泄露** | **DNS 泄露与跨区脱节检测** | 并发向 `bash.ws` 发送 5 组随机域名探测并读取权威 DNS 记录 | 检出任意中国 DNS → `高风险`；0 中国 DNS 但 DNS 国家与出口 IP 国家不一致 → `提示`；0 中国 DNS 且全部同国 → `通过`，无记录或关键字段不足 → `未确认` |
+| **红线防泄露** | **IPv6 泄露检测** | 探测 `https://api6.ipify.org?format=json`（5s 超时） | 系统明确报告网络不可达或不支持地址族 → `通过`，有效 IPv6 → `提示`，超时、其他请求异常或无效响应 → `未确认` |
 | **红线防泄露** | **TUN 虚拟网卡与 Clash 严格路由** | 检查活跃 TUN 网卡（`Meta/Mihomo/Clash/Wintun`）与 `clash-verge.yaml` 中的 `tun.strict-route` | TUN 活跃且 `strict-route: true` → `通过`；未开严格路由或未检测到 TUN → `提示` |
-| **红线防泄露** | **Clash DNS 与硬熔断配置深度审计** | 解析 `clash-verge.yaml` 校验 `dns.ipv6`、`respect-rules`、`nameserver` 防 `#自动选择`/国内 DNS 误配，以及 `Claude-US` 熔断组纯净度 | 配置合规且 `Claude-US` 仅含美国节点与 `REJECT` → `通过`；DNS 项欠缺 → `提示`；`Claude-US` 混入非美/`DIRECT` → `高风险` |
+| **红线防泄露** | **Clash DNS 与硬熔断配置深度审计** | 解析 `clash-verge.yaml` 校验 `dns.ipv6`、`respect-rules`、`nameserver` 防 `#自动选择`/国内 DNS 误配，以及 `Claude-US` 熔断组纯净度 | 配置合规且 `Claude-US` 仅含美国节点与 `REJECT` → `通过`；关键字段缺失、列表无法识别或已配置的组缺少节点或 REJECT → `未确认`（支持分行和单行列表，节点地区只按名称检查）；`Claude-US` 混入非美/`DIRECT` → `高风险` |
 | **红线防泄露** | **Windows 多宿主 DNS 防并发策略** | 读取 `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | 值为 `1` → `通过`；未配置或为 `0` → `提示` |
 | **IP 与环境** | **IP 归属、类型与 Proxy 标记** | 查询 `ip-api.com` 获取国家/城市、ASN、`hosting`/`mobile`/`proxy` 标记（双栈 IPv6 节点自动复查 `ExitIpv4` 防洗白） | `proxy=true` → `高风险`；`hosting=true` → `信息`（提示机房属性）；住宅/移动 → `通过` |
 | **IP 与环境** | **Scamalytics IP 欺诈分** | 请求 `https://scamalytics.com/ip/{ip}` 提取 `Fraud Score` | `<= 25` → `通过`；`26~60` → `提示`；`> 60` → `高风险`；限流/超时 → `信息` |
-| **IP 与环境** | **多源代理/VPN 标记与共享设备估算（proxycheck.io）** | 调用免 Key `proxycheck.io` v2（`vpn=3&asn=1&risk=2`）交叉核验 `VPN`/`Proxy` 标记、风险分与 `devices` 估算设备数 | `VPN=是`/`Proxy=是` 或风险分 `>= 67` → `高风险`；单 IP 估算设备 `>= 20` 或风险分 `50~66` → `提示`；其余 → `通过`；限额/超时 → `信息`（遥测估算值不等于机场实时在线人数） |
-| **IP 与环境** | **多库 GeoIP 归属地一致性（防广播/假地区 IP）** | 零额外请求交叉比对 `Cloudflare loc`、`ip-api countryCode`、`proxycheck.io isocode` 三库国家码 | 三库/两库一致 → `通过`；出现跨国分歧（疑似广播 IP）→ `提示`；任一库命中不支持地区 → `高风险` |
+| **IP 与环境** | **多源代理/VPN 标记与共享设备估算（proxycheck.io）** | 调用免 Key `proxycheck.io` v2（`vpn=3&asn=1&risk=2`）交叉核验 `VPN`/`Proxy` 标记、风险分与 `devices` 估算设备数 | `VPN=是`/`Proxy=是` 或风险分 `>= 67` → `高风险`；单 IP 估算设备 `>= 20` 或风险分 `50~66` → `提示`；其余字段齐全 → `通过`，数据不足、限额或超时 → `信息`（遥测估算值不等于机场实时在线人数） |
+| **IP 与环境** | **多库 GeoIP 归属地一致性（防广播/假地区 IP）** | 零额外请求交叉比对 `Cloudflare loc`、`ip-api countryCode`、`proxycheck.io isocode` 三库国家码 | 任一来源命中不支持地区优先判为 `高风险`。仅比对同一 IP 的国家码，一致 → `通过`，分歧 → `提示`，来源不足 → `信息` |
 | **IP 与环境** | **出口 IP 历史漂移监测（本机记录）** | 对比本机 `%LOCALAPPDATA%\ClaudeEnvGuard\egress-history.json` 上次基准出口 IP/国家 | 未变 → `通过`；同国换 IP 或同 `/32` IPv6 池变动 → `信息`；24 小时内跨国漂移 → `提示` |
 | **IP 与环境** | **多连接出口锁定检测（防多 IP 轮询池）** | 关闭连接复用（`Connection: close`）对 `claude.ai/cdn-cgi/trace` 建立 3 次独立连接核验出口 IP | 3 次锁定同一 IP → `通过`；同 `/32` 服务端 IPv6 池轮换 → `提示`；多 IPv4/跨网段轮询出口 → `高风险` |
 | **IP 与环境** | **系统时区与节点一致性** | 对比本机当前 UTC 偏移（含夏令时）与节点 `offset` | 差值 `0` 小时 → `通过`；非 `0` → `提示`（显示相差小时数，支持一键同步） |
@@ -93,7 +94,7 @@
 
 | 分组 | 检查项 | 检测原理 | 判定标准 |
 | :--- | :--- | :--- | :--- |
-| **红线防泄露** | **浏览器 WebRTC、`ipleak.net` DNS、IPv6 与真实 `Intl` 时区** | 以独立临时 `--user-data-dir` 启动本机 Chrome / Edge `--headless=new`，通过原生 CDP WebSocket 一次核验 `ipleak.net` WebRTC/DNS/IPv6 与浏览器真实 `Intl` 时区/语言 | WebRTC/DNS/IPv6 均 0 泄露且浏览器时区与节点一致 → `通过`；浏览器时区不一致 → `提示`；存在任意泄露 → `高风险` |
+| **红线防泄露** | **浏览器 WebRTC、`ipleak.net` DNS、IPv6 与真实 `Intl` 时区** | 以独立临时 `--user-data-dir` 启动本机 Chrome / Edge `--headless=new`，通过原生 CDP WebSocket 一次核验 `ipleak.net` WebRTC/DNS/IPv6 与浏览器真实 `Intl` 时区/语言 | WebRTC/DNS/IPv6 均 0 泄露且浏览器时区与节点一致 → `通过`；浏览器时区不一致 → `提示`；检出泄露 → `高风险`，实测数据不全或超时 → `未确认` |
 
 ---
 
@@ -105,7 +106,7 @@
 | :--- | :--- | :---: | :--- |
 | **一键禁用并刷新**（多宿主 DNS） | 写入 `DisableSmartNameResolution = 1` + 执行 `gpupdate /target:computer /force` + `Clear-DnsClientCache` | UAC 单次提权 | 删除该注册表值即可恢复 Windows 默认行为 |
 | **同步节点时区** | 将出口 IP 的 IANA 时区映射为标准 Windows 时区并执行 `Set-TimeZone` + 刷新 .NET 时区缓存 | UAC 单次提权 | 严格校验目标时区位于 `TimeZoneInfo.GetSystemTimeZones()` 白名单；界面底部常驻 **「恢复北京时间」** 按钮 |
-| **关闭物理网卡 IPv6** | 弹窗二次确认后，仅对当前存在的活跃物理网卡执行 `Disable-NetAdapterBinding -ComponentID ms_tcpip6` | UAC 单次提权 | 网卡名经 `NetworkInterface` 白名单校验；在 Windows 网卡属性中重新勾选 IPv6 即可恢复 |
+| **关闭物理网卡 IPv6** | 弹窗二次确认后，仅对当前存在的活跃物理网卡执行 `Disable-NetAdapterBinding -ComponentID ms_tcpip6` | UAC 单次提权 | 执行前复核活跃物理网卡，执行后逐项读回绑定状态；在 Windows 网卡属性中重新勾选 IPv6 即可恢复 |
 | **关闭系统代理** | 将当前用户注册表 `ProxyEnable` 设为 `0` | 普通权限 | 保留原 `ProxyServer` 字符串不删除，随时可重开 |
 | **打开设置指引**（Clash 严格路由） | 自动唤醒 Clash Verge 窗口并在顶部提示栏展示勾选路径 | 普通权限 | 不改动运行中的配置文件，避免与 GUI 冲突或中断任务 |
 | **打开 Chrome 设置** | 按异常类型直达 Chrome 对应设置页（`security` / `content/location` / `languages`） | 普通权限 | 仅在本地 Chrome 打开对应设置页，不直接改写用户 Profile 文件 |
@@ -131,7 +132,7 @@
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# 运行单元测试（86 项断言）
+# 运行单元测试（146 项断言）
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # 直接启动 GUI
@@ -256,7 +257,7 @@ claude-env-guard/
 │       └── Views/
 │           └── MainWindow.xaml / MainWindow.xaml.cs      # 主窗口界面
 └── tests/
-    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（86 项离线单测 + 实机烟雾测）
+    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（146 项离线单测 + 实机烟雾测）
         └── Program.cs
 ```
 
@@ -264,9 +265,9 @@ claude-env-guard/
 
 ## 运行测试
 
-### 1. 离线单元测试（86 项断言，秒级完成）
+### 1. 离线单元测试（146 项断言，秒级完成）
 
-覆盖 Cloudflare Trace 解析、不支持地区判定、Anthropic API WAF 响应判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`proxycheck.io` 多源代理/VPN 与共享设备估算、三库 GeoIP 广播 IP 分歧判定、本机出口历史漂移与读写、多连接出口锁定与同 `/32` IPv6 池识别、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释/`strict-route` 与 `Claude-US` 硬熔断审计、Chrome DoH/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、`CheckItemViewModel.CanFix` 通知回归、配置加载与报告生成：
+覆盖 Cloudflare Trace 解析、不支持地区判定、Anthropic API WAF 响应判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`proxycheck.io` 多源代理/VPN 与共享设备估算、三库 GeoIP 广播 IP 分歧判定、本机出口历史漂移与读写、多连接出口锁定与同 `/32` IPv6 池识别、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释/`strict-route` 与 `Claude-US` 硬熔断审计、Chrome DoH/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、`CheckItemViewModel.CanFix` 通知回归、配置加载与报告生成。另包含缺失数据、脱敏、启动门控和修复结果校验的回归测试。网卡测试在本机 Windows PowerShell 中使用模拟命令，无需提权，不修改真实网卡。
 
 ```powershell
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj

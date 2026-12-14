@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ClaudeEnvGuard.Core.Checks;
 using ClaudeEnvGuard.Core.Models;
+using ClaudeEnvGuard.Core.Parsers;
 
 namespace ClaudeEnvGuard.Core.Services
 {
@@ -70,7 +71,8 @@ namespace ClaudeEnvGuard.Core.Services
                 Title = c.Title,
                 Category = c.Category,
                 Status = CheckStatus.Pending,
-                Summary = "等待检测..."
+                Summary = "等待检测...",
+                Detail = EnvParsers.FormatEvidence(c.Title, "未执行", "等待本轮检测。")
             }).ToList();
 
             list.Add(new CheckItemResult
@@ -80,7 +82,7 @@ namespace ClaudeEnvGuard.Core.Services
                 Category = CheckCategory.RedLine,
                 Status = CheckStatus.Info,
                 Summary = "按需执行：点击右上角「WebRTC 深度检测」运行",
-                Detail = "通过本机 Chrome / Edge 无头实例打开 https://ipleak.net 实测 WebRTC STUN 与浏览器端 DNS。"
+                Detail = EnvParsers.FormatEvidence("Chrome / Edge 临时配置与 ipleak.net", "本轮未执行", "按需检测，快速体检不包含浏览器实测。")
             });
 
             return list;
@@ -100,7 +102,8 @@ namespace ClaudeEnvGuard.Core.Services
                     Title = check.Title,
                     Category = check.Category,
                     Status = CheckStatus.Running,
-                    Summary = "检测中..."
+                    Summary = "检测中...",
+                    Detail = EnvParsers.FormatEvidence(check.Title, "检测中", "等待本轮结果。")
                 });
 
                 try
@@ -108,7 +111,7 @@ namespace ClaudeEnvGuard.Core.Services
                     var res = await check.RunAsync(context, cancellationToken).ConfigureAwait(false);
                     onItemUpdated(res);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -119,9 +122,9 @@ namespace ClaudeEnvGuard.Core.Services
                         Id = check.Id,
                         Title = check.Title,
                         Category = check.Category,
-                        Status = CheckStatus.Warn,
-                        Summary = $"执行异常：{ex.Message}",
-                        Detail = ex.ToString()
+                        Status = CheckStatus.Unknown,
+                        Summary = "检测异常，无法确认",
+                        Detail = EnvParsers.FormatEvidence(check.Title, ex.GetType().Name, "检测未完成，请重试。")
                     });
                 }
             }
@@ -141,11 +144,11 @@ namespace ClaudeEnvGuard.Core.Services
             // Phase 3a: checks needing ip-api output (timezone, DNS expected country, IP drift history)
             var tzTask = RunSingleAsync(_timezoneCheck);
             var dnsTask = RunSingleAsync(_dnsLeakCheck);
-            var driftTask = RunSingleAsync(_egressDriftHistoryCheck);
 
             // Phase 3b: GeoIP cross-database consistency needs both ip-api and proxycheck.io
             await proxyCheckTask.ConfigureAwait(false);
             var geoIpTask = RunSingleAsync(_geoIpConsistencyCheck);
+            var driftTask = RunSingleAsync(_egressDriftHistoryCheck);
 
             await Task.WhenAll(scamTask, poolTask, udpTask, tzTask, dnsTask, driftTask, geoIpTask).ConfigureAwait(false);
             return context;
@@ -171,6 +174,7 @@ namespace ClaudeEnvGuard.Core.Services
                     CheckStatus.Warn => "WARN",
                     CheckStatus.Fail => "FAIL",
                     CheckStatus.Info => "INFO",
+                    CheckStatus.Unknown => "UNKNOWN",
                     _ => "...."
                 };
                 sb.AppendLine($"[{tag}] {item.Title}: {item.Summary}");
@@ -182,7 +186,7 @@ namespace ClaudeEnvGuard.Core.Services
                     }
                 }
             }
-            return sb.ToString();
+            return DiagnosticText.Redact(sb.ToString());
         }
     }
 }

@@ -1,0 +1,284 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using ClaudeEnvGuard.Core.Checks;
+using ClaudeEnvGuard.Core.Models;
+using ClaudeEnvGuard.Core.Fixes;
+using ClaudeEnvGuard.ViewModels;
+using ClaudeEnvGuard.Core.Parsers;
+using ClaudeEnvGuard.Core.Services;
+
+namespace ClaudeEnvGuard.Tests
+{
+    internal static partial class Program
+    {
+        private static bool HasEvidence(CheckItemResult item) =>
+            item.Detail.Contains("【数据来源】") && item.Detail.Contains("【实测数据】") && item.Detail.Contains("【判定依据】");
+
+        private sealed class StubHandler : HttpMessageHandler
+        {
+            public string Body { get; set; } = "";
+            public Exception? Error { get; set; }
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (Error != null) throw Error;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Body) });
+            }
+        }
+
+        private static async Task TestProbeFailuresAsync()
+        {
+            var handler = new StubHandler();
+            using var client = new HttpClient(handler);
+            var check = new Ipv6LeakCheck(client);
+            var context = new EnvContext();
+            foreach (var body in new[] { "invalid", "{}", @"{""ip"":""203.0.113.1""}", @"{""ip"":""::1""}" })
+            {
+                handler.Body = body;
+                var invalid = await check.RunAsync(context, CancellationToken.None);
+                Assert(invalid.Status == CheckStatus.Unknown && HasEvidence(invalid) && !invalid.Detail.Contains("无公网 IPv6 路由"),
+                    "Bad IPv6 response is not evidence of an unreachable network");
+            }
+            handler.Body = @"{""ip"":""2001:db8::1""}";
+            Assert((await check.RunAsync(context, CancellationToken.None)).Status == CheckStatus.Warn, "Valid IPv6 remains a warning");
+            handler.Error = new TaskCanceledException();
+            Assert((await check.RunAsync(context, CancellationToken.None)).Status == CheckStatus.Unknown, "IPv6 timeout is inconclusive");
+            handler.Error = new HttpRequestException("test", new SocketException((int)SocketError.NetworkUnreachable));
+            Assert((await check.RunAsync(context, CancellationToken.None)).Status == CheckStatus.Ok, "Network unreachable has an explicit response");
+            try
+            {
+                await check.RunAsync(context, new CancellationToken(true));
+                Assert(false, "IPv6 cancellation propagates");
+            }
+            catch (OperationCanceledException) { Assert(true, "IPv6 cancellation propagates"); }
+
+            var browser = new DeepWebRtcCheck();
+            var page = new IpLeakWebRtcReport { BrowserTimezone = "Asia/Tokyo", Ipv6NotReachable = true };
+            page.WebRtcPublicIps.Add("203.0.113.8");
+            page.DnsLines.Add("198.51.100.1 | Japan | Test");
+            Assert(browser.Evaluate(context, page, "test").Status == CheckStatus.Unknown, "No baseline cannot confirm WebRTC");
+            context.ExitIp = "203.0.113.8";
+            context.IanaTimezone = page.BrowserTimezone;
+            Assert(browser.Evaluate(context, page, "test").Status == CheckStatus.Ok, "Complete browser evidence passes");
+            context.ExitIp = "2001:db8::1";
+            page.WebRtcPublicIps[0] = "2001:0db8:0:0:0:0:0:1";
+            Assert(browser.Evaluate(context, page, "test").Status == CheckStatus.Ok, "Equivalent IPv6 spellings are the same address");
+            page.DnsLines.Clear();
+            Assert(browser.Evaluate(context, page, "test").Status == CheckStatus.Unknown, "A partial browser page cannot pass");
+            page.WebRtcPublicIps.Add("203.0.113.10");
+            Assert(browser.Evaluate(context, page, "test").Status == CheckStatus.Fail, "A known WebRTC mismatch overrides missing DNS");
+        }
+
+        private static async Task TestLaunchGateAsync()
+        {
+            var placeholders = new EnvCheckOrchestrator(new AppSettings()).CreateInitialPlaceholders();
+            var deepResult = new TaskCompletionSource<CheckItemResult>();
+            var fixResult = new TaskCompletionSource<FixOutcome>();
+            var quickReady = new TaskCompletionSource<bool>();
+            var dnsStatus = CheckStatus.Ok;
+            var round = 0;
+            string? comparedIp = null;
+            var vm = new MainViewModel(async (update, ct) =>
+            {
+                round++;
+                await quickReady.Task;
+                foreach (var item in placeholders.Where(i => i.Id != "deep_webrtc"))
+                    update(new CheckItemResult { Id = item.Id, Status = item.Id == "dns_leak" ? dnsStatus : CheckStatus.Ok });
+                return new EnvContext { ExitIp = $"203.0.113.{round}" };
+            }, (ctx, ct) => { comparedIp = ctx.ExitIp; return deepResult.Task; }, (action, payload) => fixResult.Task);
+            bool Locked() => !vm.LaunchClaudeCliCommand.CanExecute(null) && !vm.LaunchClaudeWebCommand.CanExecute(null);
+            var deep = vm.RedLineItems.Single(i => i.Id == "deep_webrtc");
+            var quick = vm.RunQuickAsync();
+            Assert(Locked() && !vm.RunDeepWebRtcCommand.CanExecute(null) && !vm.RestoreBeijingTzCommand.CanExecute(null),
+                "Quick scan locks launches, deep scan and fixes");
+            quickReady.SetResult(true);
+            await quick;
+            Assert(vm.IsSafeToLaunchClaude && deep.Status == CheckStatus.Info, "Optional browser check may remain unstarted");
+            var pending = vm.RunDeepWebRtcAsync();
+            await vm.RunQuickAsync();
+            Assert(Locked() && round == 1 && !vm.RunQuickCommand.CanExecute(null) && !vm.CopyReportCommand.CanExecute(null),
+                "Deep scan locks launch, copy and overlapping quick scan");
+            deepResult.SetResult(new CheckItemResult { Status = CheckStatus.Fail });
+            await pending;
+            Assert(Locked(), "Failed browser scan locks launch");
+            await vm.RunQuickAsync();
+            Assert(Locked() && deep.Status == CheckStatus.Unknown, "Quick scan cannot clear a previous browser failure");
+            deepResult = new TaskCompletionSource<CheckItemResult>();
+            deepResult.SetCanceled();
+            await vm.RunDeepWebRtcAsync();
+            Assert(Locked() && deep.Status == CheckStatus.Unknown && !vm.IsBusy && comparedIp == "203.0.113.2",
+                "Timeout ends browser running state and uses latest context");
+            deepResult = new TaskCompletionSource<CheckItemResult>();
+            deepResult.SetResult(new CheckItemResult { Status = CheckStatus.Ok });
+            await vm.RunDeepWebRtcAsync();
+            Assert(vm.IsSafeToLaunchClaude, "A valid browser recheck unlocks launch");
+            var fixing = vm.ExecuteFixAsync(FixActionType.DisableSystemProxy, null, "test");
+            Assert(Locked() && !vm.RunDeepWebRtcCommand.CanExecute(null) && !vm.RunQuickCommand.CanExecute(null),
+                "Fixing cannot overlap launch or scans");
+            dnsStatus = CheckStatus.Unknown;
+            fixResult.SetResult(new FixOutcome { ShouldRecheck = true, Success = false, Message = "partial" });
+            await fixing;
+            Assert(round == 3 && Locked() && !vm.IsBusy && vm.ToastMessage == "partial" && deep.Status == CheckStatus.Info,
+                "Partial fix rescan retains feedback, discards stale browser pass and locks unknown DNS");
+            dnsStatus = CheckStatus.Warn;
+            await vm.RunQuickAsync();
+            Assert(vm.IsSafeToLaunchClaude, "A known non-blocking warning still permits launch");
+            vm.Cleanup();
+        }
+
+        private static void TestFixVerification()
+        {
+            // Replace every adapter command before running the isolated test. No actual network changes or elevation.
+            var script = FixExecutor.BuildIpv6Script(new[] { "A", "B" })
+                .Replace("Get-NetAdapterBinding", "Read-TestBinding")
+                .Replace("Disable-NetAdapterBinding", "Disable-TestBinding")
+                .Replace("Get-NetAdapter", "Read-TestAdapter");
+            if (script.Contains("NetAdapter")) throw new InvalidOperationException("Unexpected adapter operation in test");
+            const string stubs = @"
+function Read-TestAdapter { param([switch]$Physical)
+    if(!$Physical){throw 'physical required'}
+    foreach($n in 'A','B'){ [pscustomobject]@{Name=$n;Status='Up'} }
+}
+function Read-TestBinding { param($ComponentID)
+    foreach($n in 'A','B'){ [pscustomobject]@{Name=$n;Enabled=$state[$n]} }
+}
+function Disable-TestBinding { param($InputObject,$Confirm)
+    if($mode -eq 'error' -and $InputObject.Name -eq 'A'){Write-Error 'simulated failure'}
+    if($mode -ne 'unchanged' -or $InputObject.Name -eq 'B'){$state[$InputObject.Name]=$false}
+}
+";
+            foreach (var mode in new[] { "error", "unchanged", "success" })
+            {
+                var body = stubs + "$state=@{A=$true;B=$true};$mode='" + mode + "';" + FixExecutor.CheckedScript(script);
+                using var process = Process.Start(new ProcessStartInfo
+                {
+                    FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+                    Arguments = "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(body)),
+                    UseShellExecute = false, CreateNoWindow = true
+                })!;
+                if (!process.WaitForExit(15000)) throw new TimeoutException("PowerShell test timed out");
+                Assert(process.ExitCode == (mode == "success" ? 0 : 1), $"Adapter verification: {mode}");
+            }
+        }
+
+        private static async Task RunRegressionTestsAsync()
+        {
+            await TestProbeFailuresAsync();
+            await TestLaunchGateAsync();
+            TestFixVerification();
+            var empty = new EnvContext();
+            var ct = CancellationToken.None;
+            var dns = EnvParsers.AssessDnsEntries(Array.Empty<BashWsDnsEntry>(), "US");
+            Assert(dns.Status == CheckStatus.Unknown && !dns.ShortSummary.Contains("0 泄露"), "Empty DNS cannot establish a clean result");
+            Assert(EnvParsers.EvaluateGeoIpConsistency("HK", "HK", "HK").Status == CheckStatus.Fail,
+                "Restricted country overrides GeoIP agreement");
+            Assert(EnvParsers.EvaluateGeoIpConsistency(null, "HK", null).Status == CheckStatus.Fail,
+                "A single restricted source still fails");
+            var dual = new EnvContext { ExitIp = "2001:db8::7", ExitIpv4 = "203.0.113.7", CloudflareLoc = "US",
+                CountryCode = "JP", ProxyCheckCountryCode = "JP" };
+            var geo = await new GeoIpConsistencyCheck().RunAsync(dual, ct);
+            Assert(geo.Status == CheckStatus.Ok && !geo.Summary.Contains("广播"), "GeoIP compares like addresses on dual stack");
+
+            const string ip = "203.0.113.7";
+            var sparse = EnvParsers.ParseIpApiJson(@"{""status"":""success"",""countryCode"":""US""}");
+            Assert(sparse.ReputationStatus == CheckStatus.Unknown && sparse.Proxy == null && sparse.OffsetSeconds == null,
+                "Missing ip-api flags and timezone offset remain unknown");
+            Assert(!EnvParsers.ParseIpApiJson(@"{""status"":""success"",""query"":""203.0.113.1""}", ip).Success,
+                "Reject an ip-api response for a different address");
+            Assert(EnvParsers.ParseIpApiJson(@"{""status"":""success"",""proxy"":true}").ReputationStatus == CheckStatus.Fail,
+                "Positive ip-api signal wins even if other fields are missing");
+            var wrong = EnvParsers.ParseProxyCheckJson(@"{""status"":""ok"",""203.0.113.8"":{}}", ip);
+            Assert(!wrong.Success, "Reject a different IP in the proxycheck response");
+            var missing = EnvParsers.ParseProxyCheckJson(@"{""status"":""ok"",""203.0.113.7"":{}}", ip);
+            var verdict = EnvParsers.EvaluateProxyCheck(missing, ip);
+            Assert(verdict.Status != CheckStatus.Ok && !verdict.Detail.Contains("VPN=否") && !verdict.Detail.Contains("风险分 < 50"),
+                "Missing reputation fields are not negative observations");
+            var flagged = EnvParsers.ParseProxyCheckJson(@"{""status"":""ok"",""203.0.113.7"":{""risk"":75}}", ip);
+            var high = EnvParsers.EvaluateProxyCheck(flagged, ip);
+            Assert(high.Status == CheckStatus.Fail && !high.Summary.Contains("Proxy=否"), "Known high risk takes priority over missing fields");
+
+            var settings = new AppSettings();
+            var deferred = new EnvCheckOrchestrator(settings).CreateInitialPlaceholders().Single(x => x.Id == "deep_webrtc");
+            Assert(HasEvidence(deferred), "Deep check placeholder documents that it did not run");
+            foreach (var check in new IEnvCheck[] { new InternalHostCheck(settings), new TimezoneAlignmentCheck(),
+                new IpReputationCheck(), new ScamalyticsCheck(), new ProxyCheckReputationCheck(), new EgressDriftHistoryCheck() })
+            {
+                var item = await check.RunAsync(empty, ct);
+                Assert(HasEvidence(item) && item.Status != CheckStatus.Ok, $"{check.Id} includes evidence without upstream data");
+            }
+
+            const string marker = "REVIEW_MARKER";
+            var proxy = EnvParsers.ParseClaudeSettingsJson(@"{""env"":{""HTTPS_PROXY"":""http://demo:REVIEW_MARKER@example.invalid:8080/?x=REVIEW_MARKER""}}");
+            Assert(proxy.SettingsProxyEntries.Count == 1 && !proxy.SettingsProxyEntries[0].Contains(marker), "Do not retain proxy credentials");
+            Assert(EnvParsers.ParseClaudeSettingsJson("invalid").Invalid, "Unreadable CLI JSON is not a clean configuration");
+            Assert(DiagnosticText.Endpoint("https://demo:REVIEW_MARKER@example.invalid:8080/REVIEW_MARKER?x=REVIEW_MARKER#extra")
+                == "https://example.invalid:8080", "CLI endpoint keeps only scheme, host and port");
+            var raw = new CheckItemResult { Status = CheckStatus.Ok, Summary = "http://a:REVIEW_MARKER@example.invalid:8080",
+                Detail = EnvParsers.FormatEvidence(@"C:\Users\REVIEW_MARKER\config.json", "https://example.invalid/path?x=REVIEW_MARKER", "ok") };
+            var report = EnvCheckOrchestrator.BuildTextReport(new[] { raw }, empty, DateTime.Now);
+            Assert(!report.Contains(marker) && report.Contains("example.invalid"), "Report redacts URL credentials, query and user paths");
+
+            var cards = new EnvCheckOrchestrator(settings).CreateInitialPlaceholders();
+            var allText = EnvCheckOrchestrator.BuildTextReport(cards, new EnvContext { ExitIp = ip }, DateTime.Now);
+            Assert(cards.Count == 20 && cards.All(HasEvidence) && allText.Contains(ip) &&
+                allText.Split("【判定依据】").Length == 21, "Report preserves public egress and all 20 evidence sections");
+            var privateResult = new CheckItemResult { Summary = "10.1.2.3 172.16.2.1 192.168.12.1", Status = CheckStatus.Unknown };
+            var privateReport = EnvCheckOrchestrator.BuildTextReport(new[] { privateResult }, empty, DateTime.Now);
+            Assert(privateReport.Contains("UNKNOWN") && !privateReport.Contains("10.1.2.3") && !privateReport.Contains("172.16.2.1")
+                && !privateReport.Contains("192.168.12.1"), "Unknown status and private-address redaction survive export");
+            var file = Path.Combine(Path.GetTempPath(), $"ceg-regression-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                var history = new EgressDriftHistoryCheck(new EgressHistoryStore(file));
+                var result = await history.RunAsync(new EnvContext { ExitIp = ip, CountryCode = "HK" }, ct);
+                Assert(!File.Exists(file) && result.Detail.Contains("未写入") && !result.Summary.Contains("首次记录"),
+                    "Skipped baseline write is reported as skipped");
+                var written = await history.RunAsync(new EnvContext { ExitIp = ip, CountryCode = "US" }, ct);
+                Assert(written.Detail.Contains("已写入基准") && new EgressHistoryStore(file).LoadLast()?.ExitIp == ip,
+                    "Saved baseline is reported only after a successful write");
+                await history.RunAsync(new EnvContext { ExitIp = "203.0.113.9", CountryCode = "US", ProxyCheckCountryCode = "HK" }, ct);
+                Assert(new EgressHistoryStore(file).LoadLast()?.ExitIp == ip, "Restricted third source preserves the previous baseline");
+                var unavailable = new EgressDriftHistoryCheck(new EgressHistoryStore(Path.GetTempPath()));
+                var failed = await unavailable.RunAsync(new EnvContext { ExitIp = ip, CountryCode = "US" }, ct);
+                Assert(failed.Status != CheckStatus.Ok && failed.Detail.Contains("写入失败"), "Failed baseline save is visible");
+
+                settings.ClashConfigPath = file;
+                var check = new ClashConfigAuditCheck(settings);
+                async Task<CheckItemResult> Audit(string yaml)
+                {
+                    File.WriteAllText(file, yaml);
+                    return await check.RunAsync(empty, ct);
+                }
+                const string prefix = "dns:\n  ipv6: false\n  respect-rules: true\n  nameserver: [https://1.1.1.1/dns-query]\n" +
+                    "  nameserver-policy:\n    +.claude.ai: https://1.1.1.1/dns-query#Claude-US\nproxy-groups:\n- name: Claude-US\n  proxies: ";
+                const string suffix = "\nrules:\n- DOMAIN-SUFFIX,claude.ai,Claude-US";
+                Assert((await Audit("")).Status != CheckStatus.Ok && (await Audit("mode: rule")).Status != CheckStatus.Ok,
+                    "Missing Clash DNS evidence cannot pass");
+                Assert((await Audit(prefix + "[DIRECT, REJECT]" + suffix)).Status == CheckStatus.Fail,
+                    "Clash inline DIRECT fails");
+                Assert((await Audit(prefix + "['US, West', REJECT] # note" + suffix)).Status == CheckStatus.Ok,
+                    "Quoted comma in a valid inline node");
+                Assert((await Audit(prefix + "\n  - US 01" + suffix)).Status != CheckStatus.Ok,
+                    "Clash group needs explicit REJECT");
+                var unsupported = prefix.Replace("- name: Claude-US\n  proxies: ", "- {name: Claude-US, proxies: [DIRECT]}");
+                Assert((await Audit(unsupported + suffix)).Status != CheckStatus.Ok, "Unsupported flow mapping cannot claim a clean group");
+                var unsafeDns = prefix.Replace("[https://1.1.1.1/dns-query]", "[system]");
+                Assert((await Audit(unsafeDns + "[US, REJECT]" + suffix)).Status == CheckStatus.Warn,
+                    "Inline DNS list inspects system entries");
+                Assert((await Audit(prefix + "[]" + suffix)).Status != CheckStatus.Ok, "Empty group cannot pass");
+            }
+            finally
+            {
+                if (File.Exists(file)) File.Delete(file);
+            }
+        }
+    }
+}

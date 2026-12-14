@@ -86,6 +86,7 @@ namespace ClaudeEnvGuard.ViewModels
         {
             CheckStatus.Ok => "通过",
             CheckStatus.Warn => "提示",
+            CheckStatus.Unknown => "未确认",
             CheckStatus.Fail => "高风险",
             CheckStatus.Info => "信息",
             CheckStatus.Running => "检测中",
@@ -95,7 +96,7 @@ namespace ClaudeEnvGuard.ViewModels
         public Brush BadgeBg => Status switch
         {
             CheckStatus.Ok => Freeze("#064E3B"),
-            CheckStatus.Warn => Freeze("#451A03"),
+            CheckStatus.Warn or CheckStatus.Unknown => Freeze("#451A03"),
             CheckStatus.Fail => Freeze("#450A0A"),
             CheckStatus.Info => Freeze("#0C4A6E"),
             CheckStatus.Running => Freeze("#1E1B4B"),
@@ -105,7 +106,7 @@ namespace ClaudeEnvGuard.ViewModels
         public Brush BadgeFg => Status switch
         {
             CheckStatus.Ok => Freeze("#34D399"),
-            CheckStatus.Warn => Freeze("#FBBF24"),
+            CheckStatus.Warn or CheckStatus.Unknown => Freeze("#FBBF24"),
             CheckStatus.Fail => Freeze("#F87171"),
             CheckStatus.Info => Freeze("#38BDF8"),
             CheckStatus.Running => Freeze("#A5B4FC"),
@@ -115,7 +116,7 @@ namespace ClaudeEnvGuard.ViewModels
         public Brush BadgeBorder => Status switch
         {
             CheckStatus.Ok => Freeze("#059669"),
-            CheckStatus.Warn => Freeze("#B45309"),
+            CheckStatus.Warn or CheckStatus.Unknown => Freeze("#B45309"),
             CheckStatus.Fail => Freeze("#DC2626"),
             CheckStatus.Info => Freeze("#0284C7"),
             CheckStatus.Running => Freeze("#4F46E5"),

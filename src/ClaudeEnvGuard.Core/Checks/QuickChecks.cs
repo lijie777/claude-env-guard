@@ -105,7 +105,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 catch { }
             }
 
-            var tunSource = $"Windows NetworkInterface 网卡枚举 + Clash 配置（{_settings.ClashConfigPath}）";
+            const string tunSource = "Windows NetworkInterface 网卡枚举 + Clash 配置 tun.strict-route";
             if (tunNics.Count == 0)
             {
                 return Task.FromResult(new CheckItemResult
@@ -117,14 +117,14 @@ namespace ClaudeEnvGuard.Core.Checks
                     Summary = "未检测到活跃 TUN 网卡（可能未开 TUN 模式）",
                     Detail = EnvParsers.FormatEvidence(
                         tunSource,
-                        $"当前活跃网卡：{string.Join(", ", upNics.Select(n => n.Name))}；未匹配到 Meta/Mihomo/Clash/Wintun 虚拟网卡",
+                        $"当前活跃网卡 {upNics.Count} 张，未匹配到已知 TUN 虚拟网卡",
                         "规则：未开启 TUN 时仅靠系统代理容易漏走终端 CLI、UDP STUN 或 Chrome 异步 DNS，标为提示。建议在 Clash Verge 开启 TUN 与严格路由。"),
                     FixAction = FixActionType.OpenClashVergeGuide,
                     FixLabel = "去 Clash Verge 设置"
                 });
             }
 
-            var tunNames = string.Join(", ", tunNics.Select(n => n.Name));
+            var tunNames = $"{tunNics.Count} 张匹配网卡";
             if (strictRoute == false)
             {
                 return Task.FromResult(new CheckItemResult
@@ -136,25 +136,25 @@ namespace ClaudeEnvGuard.Core.Checks
                     Summary = $"TUN 已启用 ({tunNames})，但 strict-route 为 false",
                     Detail = EnvParsers.FormatEvidence(
                         tunSource,
-                        $"活跃 TUN：{tunNames}；物理网卡：{string.Join(", ", physicalNics.Select(p => p.Name))}；tun.strict-route = false",
+                        $"活跃 TUN：{tunNames}；候选网卡数：{physicalNics.Count}；tun.strict-route = false",
                         "规则：未开启 strict-route: true 时，Chrome 内置异步 DNS 仍可能绕过 TUN 经物理网卡向国内运营商 DNS 发包造成泄露，标为提示。"),
                     FixAction = FixActionType.OpenClashVergeGuide,
                     FixLabel = "打开设置指引"
                 });
             }
 
-            var strictDesc = strictRoute == true ? "strict-route: true" : "未找到 Clash Verge 配置文件（已检测 TUN 活跃）";
+            var strictDesc = strictRoute == true ? "strict-route: true" : "未读取到 strict-route";
             return Task.FromResult(new CheckItemResult
             {
                 Id = Id,
                 Title = Title,
                 Category = Category,
-                Status = CheckStatus.Ok,
+                Status = strictRoute == true ? CheckStatus.Ok : CheckStatus.Unknown,
                 Summary = $"TUN 已启用 ({tunNames}) · {strictDesc}",
                 Detail = EnvParsers.FormatEvidence(
                     tunSource,
-                    $"活跃 TUN：{tunNames}；物理网卡：{string.Join(", ", physicalNics.Select(p => p.Name))}；tun.strict-route = {(strictRoute?.ToString().ToLowerInvariant() ?? "未读取到")}",
-                    "规则：检测到活跃 TUN 网卡且未发现 strict-route=false，所有系统与浏览器流量可收敛至 TUN 虚拟网卡，判定通过。")
+                    $"活跃 TUN：{tunNames}；候选网卡数：{physicalNics.Count}；tun.strict-route = {(strictRoute?.ToString().ToLowerInvariant() ?? "未读取到")}",
+                    strictRoute == true ? "检测到活跃 TUN 和显式开启的 strict-route。" : "未能核实严格路由，请确认配置路径和设置。")
             });
         }
     }
@@ -219,22 +219,25 @@ namespace ClaudeEnvGuard.Core.Checks
         public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
             int proxyEnable = 0;
-            string proxyServer = "";
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
                 if (key?.GetValue("ProxyEnable") is int pe) proxyEnable = pe;
-                proxyServer = key?.GetValue("ProxyServer")?.ToString() ?? "";
             }
-            catch { }
+            catch (Exception ex)
+            {
+                return Task.FromResult(new CheckItemResult
+                {
+                    Id = Id, Title = Title, Category = Category, Status = CheckStatus.Unknown,
+                    Summary = "未能读取系统代理开关",
+                    Detail = EnvParsers.FormatEvidence("Windows Internet Settings", ex.GetType().Name, "无法核实系统代理状态。")
+                });
+            }
 
-            var envVars = new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy" }
-                .Select(k => (Key: k, Val: Environment.GetEnvironmentVariable(k)))
-                .Where(x => !string.IsNullOrWhiteSpace(x.Val))
-                .ToList();
-
-            const string proxySource = @"Windows 注册表 HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings (ProxyEnable/ProxyServer) + 环境变量 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY";
-            var envSummary = envVars.Count > 0 ? string.Join("; ", envVars.Select(e => $"{e.Key}={e.Val}")) : "(均未设置)";
+            var envVars = new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" }
+                .Where(k => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(k))).ToList();
+            const string proxySource = "Windows Internet Settings 的 ProxyEnable 与当前进程代理环境变量";
+            var envSummary = envVars.Count > 0 ? string.Join(", ", envVars) : "(均未设置)";
             if (proxyEnable == 0 && envVars.Count == 0)
             {
                 return Task.FromResult(new CheckItemResult
@@ -243,16 +246,16 @@ namespace ClaudeEnvGuard.Core.Checks
                     Title = Title,
                     Category = Category,
                     Status = CheckStatus.Ok,
-                    Summary = "无系统代理开关与代理环境变量干扰（网页与 CLI 同走 TUN）",
+                    Summary = "未启用系统代理，未设置代理环境变量",
                     Detail = EnvParsers.FormatEvidence(
                         proxySource,
-                        $"ProxyEnable = 0（保留 ProxyServer={(string.IsNullOrWhiteSpace(proxyServer) ? "空" : proxyServer)}）；代理环境变量：{envSummary}",
-                        "规则：系统代理关闭且无代理环境变量覆盖时，浏览器与 Claude Code CLI 统一走 TUN 虚拟网卡，避免多端出口割裂，判定通过。")
+                        "ProxyEnable = 0，代理环境变量未设置",
+                        "未发现这些代理覆盖项，实际网络路径需另行核实。")
                 });
             }
 
             var reasons = new List<string>();
-            if (proxyEnable == 1) reasons.Add($"系统代理已开启 ({proxyServer})");
+            if (proxyEnable == 1) reasons.Add("系统代理已开启");
             if (envVars.Count > 0) reasons.Add("环境变量代理：" + envSummary);
 
             return Task.FromResult(new CheckItemResult
@@ -264,8 +267,8 @@ namespace ClaudeEnvGuard.Core.Checks
                 Summary = string.Join(" · ", reasons),
                 Detail = EnvParsers.FormatEvidence(
                     proxySource,
-                    $"ProxyEnable = {proxyEnable}（ProxyServer={proxyServer}）；代理环境变量：{envSummary}",
-                    "规则：同时存在系统代理开关或代理环境变量时，浏览器与终端 CLI 可能走不同代理端口/规则导致出口不一致，标为提示。"),
+                    $"ProxyEnable = {proxyEnable}；代理环境变量：{envSummary}",
+                    "系统代理或代理环境变量可能影响浏览器与终端的出口选择，地址已隐藏。"),
                 FixAction = proxyEnable == 1 ? FixActionType.DisableSystemProxy : FixActionType.None,
                 FixLabel = proxyEnable == 1 ? "关闭系统代理" : ""
             });
@@ -288,11 +291,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     maxAttempts: 2,
                     cancellationToken).ConfigureAwait(false);
                 var trace = EnvParsers.ParseCloudflareTrace(content);
-                context.ExitIp = trace.Ip;
-                context.CloudflareLoc = trace.Loc;
-                context.CloudflareColo = trace.Colo;
-
-                if (string.IsNullOrWhiteSpace(trace.Ip))
+                if (!IPAddress.TryParse(trace.Ip, out _))
                 {
                     return new CheckItemResult
                     {
@@ -301,10 +300,13 @@ namespace ClaudeEnvGuard.Core.Checks
                         Category = Category,
                         Status = CheckStatus.Fail,
                         Summary = "返回数据缺少出口 IP，请检查节点连通性",
-                        Detail = content
+                        Detail = EnvParsers.FormatEvidence("claude.ai/cdn-cgi/trace", "响应缺少有效 IP", "无法确认接入地区，停止启动。")
                     };
                 }
 
+                context.ExitIp = trace.Ip;
+                context.CloudflareLoc = trace.Loc;
+                context.CloudflareColo = trace.Colo;
                 if (!trace.Ip.Contains(':'))
                 {
                     context.ExitIpv4 = trace.Ip;
@@ -320,17 +322,28 @@ namespace ClaudeEnvGuard.Core.Checks
                             maxAttempts: 1,
                             cancellationToken).ConfigureAwait(false);
                         using var ip4Doc = JsonDocument.Parse(ip4Json);
-                        if (ip4Doc.RootElement.TryGetProperty("ip", out var ip4El))
-                            context.ExitIpv4 = ip4El.GetString();
+                        if (ip4Doc.RootElement.TryGetProperty("ip", out var ip4El)
+                            && IPAddress.TryParse(ip4El.GetString(), out var v4) && v4.AddressFamily == AddressFamily.InterNetwork)
+                            context.ExitIpv4 = v4.ToString();
                     }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                     catch { }
                 }
 
-                var traceSource = "GET https://claude.ai/cdn-cgi/trace（匿名零 Cookie；双栈 IPv6 时辅查 https://api.ipify.org?format=json）";
+                const string traceSource = "GET https://claude.ai/cdn-cgi/trace（双栈 IPv6 时辅查 https://api.ipify.org）";
                 var traceObserved = $"ip={trace.Ip} · loc={trace.Loc} · colo={trace.Colo}"
                                     + (!string.IsNullOrWhiteSpace(context.ExitIpv4) && !string.Equals(context.ExitIpv4, trace.Ip, StringComparison.OrdinalIgnoreCase)
                                         ? $" · 节点 IPv4={context.ExitIpv4}" : "");
 
+                if (!Regex.IsMatch(trace.Loc, "^[A-Za-z]{2}$"))
+                {
+                    return new CheckItemResult
+                    {
+                        Id = Id, Title = Title, Category = Category, Status = CheckStatus.Unknown,
+                        Summary = "Cloudflare 未返回有效地区码",
+                        Detail = EnvParsers.FormatEvidence(traceSource, "缺少有效 loc", "无法确认接入地区。")
+                    };
+                }
                 if (EnvParsers.IsUnsupportedRegion(trace.Loc))
                 {
                     return new CheckItemResult
@@ -378,11 +391,11 @@ namespace ClaudeEnvGuard.Core.Checks
                     if (doc.RootElement.TryGetProperty("ip", out var ipEl))
                     {
                         var fallbackIp = ipEl.GetString();
-                        context.ExitIp = fallbackIp;
-                        if (!string.IsNullOrWhiteSpace(fallbackIp) && !fallbackIp.Contains(':'))
-                            context.ExitIpv4 = fallbackIp;
+                        if (IPAddress.TryParse(fallbackIp, out var addr) && addr.AddressFamily == AddressFamily.InterNetwork)
+                            context.ExitIp = context.ExitIpv4 = addr.ToString();
                     }
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch { }
 
                 return new CheckItemResult
@@ -394,7 +407,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Summary = "无法直连 claude.ai/cdn-cgi/trace（节点超时或被拦截）",
                     Detail = EnvParsers.FormatEvidence(
                         "GET https://claude.ai/cdn-cgi/trace（重试 2 次，超时 8s）",
-                        $"请求失败：{ex.Message}",
+                        $"请求失败：{ex.GetType().Name}",
                         "红线规则：无法连通 claude.ai Cloudflare 接入点，说明当前代理链路不通或已被拦截，判定高风险。")
                 };
             }
@@ -403,6 +416,10 @@ namespace ClaudeEnvGuard.Core.Checks
 
     public sealed class Ipv6LeakCheck : IEnvCheck
     {
+        private const string Source = "GET https://api6.ipify.org（IPv6 探测，5 秒超时）";
+        private readonly HttpClient _client;
+        public Ipv6LeakCheck(HttpClient? client = null) => _client = client ?? SharedHttp.Client;
+
         public string Id => "ipv6_leak";
         public string Title => "IPv6 泄露检测";
         public CheckCategory Category => CheckCategory.RedLine;
@@ -413,14 +430,17 @@ namespace ClaudeEnvGuard.Core.Checks
             cts.CancelAfter(TimeSpan.FromSeconds(5));
             try
             {
-                var json = await SharedHttp.Client.GetStringAsync("https://api6.ipify.org?format=json", cts.Token).ConfigureAwait(false);
+                var json = await _client.GetStringAsync("https://api6.ipify.org?format=json", cts.Token).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(json);
-                var ip6 = doc.RootElement.TryGetProperty("ip", out var el) ? (el.GetString() ?? "") : json;
+                if (!doc.RootElement.TryGetProperty("ip", out var el) || !IPAddress.TryParse(el.GetString(), out var ip6)
+                    || ip6.AddressFamily != AddressFamily.InterNetworkV6 || ip6.IsIPv4MappedToIPv6
+                    || (ip6.GetAddressBytes()[0] & 0xfe) == 0xfc || ip6.IsIPv6LinkLocal || ip6.IsIPv6Multicast || IPAddress.IsLoopback(ip6) || ip6.Equals(IPAddress.IPv6Any))
+                    throw new JsonException("Invalid IPv6 address");
 
                 string adapters;
                 lock (context.ActivePhysicalAdapters)
                 {
-                    adapters = string.Join(",", context.ActivePhysicalAdapters);
+                    adapters = string.Join(",", context.ActivePhysicalAdapters.Where(name => !name.Contains(',')));
                 }
 
                 return new CheckItemResult
@@ -431,27 +451,33 @@ namespace ClaudeEnvGuard.Core.Checks
                     Status = CheckStatus.Warn,
                     Summary = $"检测到公网 IPv6 出口：{ip6}（需确认未走本地宽带泄露）",
                     Detail = EnvParsers.FormatEvidence(
-                        "GET https://api6.ipify.org?format=json（纯 IPv6 出口探测，5s 超时）",
-                        $"返回公网 IPv6：{ip6}；活跃物理网卡：{adapters}",
-                        "规则：检测到本机可直接打通公网 IPv6 出口；若代理仅代理 IPv4，直连 IPv6 会直接暴露真实国内宽带归属地，标为提示（可用不到本地 IPv6 时一键关闭物理网卡 IPv6）。"),
-                    FixAction = FixActionType.DisableIpv6,
+                        Source, $"IPv6 探测返回 {ip6}",
+                        "探测服务返回 IPv6 地址，仅凭地址无法区分本机直连和代理出口，请核对。"),
+                    FixAction = adapters.Length > 0 ? FixActionType.DisableIpv6 : FixActionType.None,
                     FixLabel = "关闭物理网卡 IPv6",
                     FixPayload = adapters
                 };
             }
-            catch
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (HttpRequestException ex) when (ex.InnerException is SocketException socket &&
+                (socket.SocketErrorCode == SocketError.NetworkUnreachable || socket.SocketErrorCode == SocketError.AddressFamilyNotSupported))
             {
                 return new CheckItemResult
                 {
-                    Id = Id,
-                    Title = Title,
-                    Category = Category,
-                    Status = CheckStatus.Ok,
-                    Summary = "IPv6 不可达（无 IPv6 泄露）",
-                    Detail = EnvParsers.FormatEvidence(
-                        "GET https://api6.ipify.org?format=json（纯 IPv6 出口探测，5s 超时）",
-                        "连接不可达 / 无公网 IPv6 路由",
-                        "规则：本机无法经 IPv6 直连公网，不存在本地宽带 IPv6 绕过代理泄露的风险，判定通过。")
+                    Id = Id, Title = Title, Category = Category, Status = CheckStatus.Ok,
+                    Summary = "当前探测未发现可达的 IPv6 路由",
+                    Detail = EnvParsers.FormatEvidence(Source, socket.SocketErrorCode.ToString(), "系统明确报告探测网络不可达或不支持此地址族。")
+                };
+            }
+            catch (Exception ex)
+            {
+                var reason = ex is OperationCanceledException ? "探测超时" :
+                    ex is JsonException || ex is InvalidOperationException ? "响应缺少有效 IPv6 地址" : ex.GetType().Name;
+                return new CheckItemResult
+                {
+                    Id = Id, Title = Title, Category = Category, Status = CheckStatus.Unknown,
+                    Summary = $"IPv6 无法确认（{reason}）",
+                    Detail = EnvParsers.FormatEvidence(Source, reason, "探测失败，无法据此判断是否存在 IPv6 泄露。")
                 };
             }
         }
@@ -475,7 +501,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Warn,
                     Summary = "未获取到出口 IP，跳过归属检测",
-                    Detail = "上游 Cloudflare Trace 与 ipify 均未返回有效 IP。"
+                    Detail = EnvParsers.FormatEvidence("ip-api.com", "未取得出口 IP", "缺少查询地址，跳过归属检测。")
                 };
             }
 
@@ -483,7 +509,7 @@ namespace ClaudeEnvGuard.Core.Checks
             {
                 var url = $"http://ip-api.com/json/{targetIp}?fields=status,country,countryCode,regionName,city,timezone,offset,isp,org,as,mobile,proxy,hosting,query";
                 var json = await SharedHttp.GetStringWithRetryAsync(url, TimeSpan.FromSeconds(7), maxAttempts: 2, cancellationToken).ConfigureAwait(false);
-                var data = EnvParsers.ParseIpApiJson(json);
+                var data = EnvParsers.ParseIpApiJson(json, targetIp);
                 if (!data.Success)
                 {
                     return new CheckItemResult
@@ -493,7 +519,7 @@ namespace ClaudeEnvGuard.Core.Checks
                         Category = Category,
                         Status = CheckStatus.Warn,
                         Summary = "ip-api.com 返回查询失败",
-                        Detail = json
+                        Detail = EnvParsers.FormatEvidence("ip-api.com", "未返回有效查询结果", "无法确认 IP 归属和代理标记。")
                     };
                 }
 
@@ -503,18 +529,22 @@ namespace ClaudeEnvGuard.Core.Checks
                 context.IanaTimezone = data.Timezone;
                 context.TargetUtcOffsetSeconds = data.OffsetSeconds;
 
-                var typeStr = data.Hosting ? "机房 (Hosting)" : (data.Mobile ? "移动网络" : "住宅 / ISP");
-                var proxyStr = data.Proxy ? "是（高风险）" : "否";
+                static string Flag(bool? value) => value switch { true => "是", false => "否", _ => "未知" };
+                var status = data.ReputationStatus;
+                var typeStr = data.Hosting == true ? "机房 (Hosting)" : data.Mobile == true ? "移动网络"
+                    : data.Hosting == false && data.Mobile == false ? "非机房、非移动" : "未知";
+                var proxyStr = Flag(data.Proxy);
                 var dualTag = usedDualStackV4 ? $" [双栈核验 IPv4: {targetIp}]" : "";
                 var summary = $"{data.Country} · {data.RegionName} · {data.City} | 类型={typeStr} | Proxy={proxyStr}{dualTag}";
                 var ipApiObs = (usedDualStackV4 ? $"核验 IPv4={targetIp}（Claude 实际 IPv6={context.ExitIp}）" : $"IP={targetIp}")
-                               + $" · 归属={data.Country}/{data.RegionName}/{data.City} · ASN={data.As} · ISP={data.Isp} · 时区={data.Timezone} · Hosting={data.Hosting} · Proxy={data.Proxy} · Mobile={data.Mobile}";
-                var status = data.Proxy ? CheckStatus.Fail : (data.Hosting ? CheckStatus.Info : CheckStatus.Ok);
-                var ipApiBasis = data.Proxy
-                    ? "红线规则：ip-api.com 返回 proxy=true，说明该 IP 已被公开情报库标为代理节点，判定高风险（双栈节点已强制复查底层 IPv4 防止随机 IPv6 掩护）。"
-                    : data.Hosting
-                        ? "规则：proxy=false 但 hosting=true（机房属性本身不等于必封，标为信息供参考，需结合欺诈分与实测直通综合判断）。"
-                        : "规则：proxy=false 且非机房段（住宅/移动网络属性），判定通过。";
+                               + $" · 归属={data.Country}/{data.RegionName}/{data.City} · ASN={data.As} · ISP={data.Isp} · 时区={data.Timezone} · Hosting={Flag(data.Hosting)} · Proxy={proxyStr} · Mobile={Flag(data.Mobile)}";
+                var ipApiBasis = status switch
+                {
+                    CheckStatus.Fail => "ip-api.com 返回 proxy=true，判定高风险。",
+                    CheckStatus.Unknown => "归属或类型字段不完整，无法判定。",
+                    CheckStatus.Info => "未标记代理，机房属性仅作参考。",
+                    _ => "代理和机房标记均为否。"
+                };
                 var detail = EnvParsers.FormatEvidence(url, ipApiObs, ipApiBasis);
 
                 return new CheckItemResult
@@ -527,6 +557,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Detail = detail
                 };
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 return new CheckItemResult
@@ -536,7 +567,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Info,
                     Summary = "ip-api.com 暂时不可达（不影响核心防泄露判定）",
-                    Detail = ex.Message
+                    Detail = EnvParsers.FormatEvidence("ip-api.com", ex.GetType().Name, "未取得有效数据，无法完成核验。")
                 };
             }
         }
@@ -560,7 +591,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Info,
                     Summary = "未获取到出口 IP，跳过欺诈分查询",
-                    Detail = ""
+                    Detail = EnvParsers.FormatEvidence("Scamalytics", "未取得出口 IP", "缺少出口地址，跳过欺诈分查询。")
                 };
             }
 
@@ -579,7 +610,7 @@ namespace ClaudeEnvGuard.Core.Checks
                         Category = Category,
                         Status = CheckStatus.Info,
                         Summary = "未能解析分数（可能触发页面限流，可稍后重试）",
-                        Detail = $"URL: https://scamalytics.com/ip/{targetIp}"
+                        Detail = EnvParsers.FormatEvidence("Scamalytics", $"IP={targetIp}，未提取到分数", "没有可供判定的欺诈分。")
                     };
                 }
 
@@ -608,6 +639,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Detail = EnvParsers.FormatEvidence($"https://scamalytics.com/ip/{targetIp}", scamObs, scamBasis)
                 };
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 return new CheckItemResult
@@ -617,7 +649,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Info,
                     Summary = "Scamalytics 查询超时或受限（跳过）",
-                    Detail = ex.Message
+                    Detail = EnvParsers.FormatEvidence("Scamalytics", ex.GetType().Name, "未取得有效数据，无法完成核验。")
                 };
             }
         }
@@ -641,7 +673,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Info,
                     Summary = "未获取到出口 IP，跳过 proxycheck.io 交叉检测",
-                    Detail = ""
+                    Detail = EnvParsers.FormatEvidence("proxycheck.io", "未取得出口 IP", "缺少出口地址，跳过代理信誉查询。")
                 };
             }
 
@@ -669,6 +701,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Detail = detail
                 };
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 return new CheckItemResult
@@ -678,7 +711,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Info,
                     Summary = "proxycheck.io 暂时不可达（不影响核心防泄露判定）",
-                    Detail = ex.Message
+                    Detail = EnvParsers.FormatEvidence("proxycheck.io", ex.GetType().Name, "未取得有效数据，无法完成核验。")
                 };
             }
         }
@@ -695,7 +728,8 @@ namespace ClaudeEnvGuard.Core.Checks
             var (status, summary, detail) = EnvParsers.EvaluateGeoIpConsistency(
                 context.CloudflareLoc,
                 context.CountryCode,
-                context.ProxyCheckCountryCode);
+                context.ProxyCheckCountryCode,
+                EnvParsers.SelectReputationTargetIp(context.ExitIp, context.ExitIpv4).UsedDualStackIpv4);
 
             return Task.FromResult(new CheckItemResult
             {
@@ -724,7 +758,7 @@ namespace ClaudeEnvGuard.Core.Checks
 
         public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
-            var (targetIp, _) = EnvParsers.SelectReputationTargetIp(context.ExitIp, context.ExitIpv4);
+            var (targetIp, useIpv4) = EnvParsers.SelectReputationTargetIp(context.ExitIp, context.ExitIpv4);
             if (string.IsNullOrWhiteSpace(targetIp))
             {
                 return Task.FromResult(new CheckItemResult
@@ -734,13 +768,13 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Info,
                     Summary = "未获取到出口 IP，跳过历史漂移比对",
-                    Detail = ""
+                    Detail = EnvParsers.FormatEvidence("本机出口历史", "未取得出口 IP", "缺少出口地址，跳过历史漂移比对。")
                 });
             }
 
             var country = !string.IsNullOrWhiteSpace(context.CountryCode)
                 ? context.CountryCode
-                : (context.CloudflareLoc ?? "");
+                : (useIpv4 ? "" : context.CloudflareLoc ?? "");
             var current = new EgressSnapshot
             {
                 ExitIp = targetIp.Trim(),
@@ -750,13 +784,17 @@ namespace ClaudeEnvGuard.Core.Checks
             };
 
             var previous = _store.LoadLast();
-            var (status, summary, detail) = EnvParsers.EvaluateIpDrift(previous, current, _store.FilePath);
-
-            // Persist valid supported egress as baseline so an accidental jump to an unsupported region doesn't erase the last good baseline
-            if (!EnvParsers.IsUnsupportedRegion(current.CountryCode))
-            {
-                _store.SaveLast(current);
-            }
+            var (status, summary, detail) = EnvParsers.EvaluateIpDrift(previous, current);
+            cancellationToken.ThrowIfCancellationRequested();
+            var canSave = IPAddress.TryParse(current.ExitIp, out _) && Regex.IsMatch(current.CountryCode, "^[A-Z]{2}$") &&
+                !EnvParsers.IsUnsupportedRegion(current.CountryCode) &&
+                new[] { context.CloudflareLoc, context.ProxyCheckCountryCode }
+                    .All(c => string.IsNullOrWhiteSpace(c) || !EnvParsers.IsUnsupportedRegion(c));
+            var saved = canSave && _store.SaveLast(current);
+            var note = !canSave ? "地区受限或未知，未写入基准" : saved ? "已写入基准" : "基准写入失败";
+            if (canSave && !saved) status = CheckStatus.Warn;
+            summary += $" · {note}";
+            detail += $"\n{note}";
 
             return Task.FromResult(new CheckItemResult
             {
@@ -849,7 +887,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Info,
                     Summary = $"当前系统时区：{localTz.Id}（未取得节点时区）",
-                    Detail = localTz.DisplayName
+                    Detail = EnvParsers.FormatEvidence("Windows 时区与 ip-api.com", $"系统时区={localTz.Id}，节点时区或偏移缺失", "未取得完整时区信息，跳过比对。")
                 });
             }
 
@@ -871,11 +909,11 @@ namespace ClaudeEnvGuard.Core.Checks
                     Title = Title,
                     Category = Category,
                     Status = CheckStatus.Ok,
-                    Summary = $"系统 {localTz.Id} 与节点 {context.IanaTimezone} 完全一致",
+                    Summary = $"系统 {localTz.Id} 与节点 {context.IanaTimezone} 当前 UTC 偏移一致",
                     Detail = EnvParsers.FormatEvidence(
                         tzSource,
                         $"系统时区={localTz.Id} (UTC{sysOffsetStr})；节点时区={context.IanaTimezone} (UTC{nodeOffsetStr})；差值=0 小时",
-                        "规则：系统当前 UTC 偏移（含夏令时）与出口节点时区偏移完全一致（0 小时差），网页端 Intl 时区与 IP 归属一致，判定通过。")
+                        "规则：系统当前 UTC 偏移（含夏令时）与出口节点时区偏移完全一致（0 小时差），本项只验证当前偏移。")
                 });
             }
 
@@ -939,7 +977,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 var expected = !string.IsNullOrWhiteSpace(context.CountryCode) ? context.CountryCode : context.CloudflareLoc;
                 var assess = EnvParsers.AssessDnsEntries(entries, expected);
 
-                context.DnsShortSummary = assess.CnCount > 0 ? $"DNS 泄露 ({assess.CnCount} CN)" : $"DNS 0 泄露 ({assess.TotalCount}条)";
+                context.DnsShortSummary = assess.ShortSummary;
 
                 var fixAction = assess.Status == CheckStatus.Fail ? FixActionType.DisableSmartDns : FixActionType.None;
                 return new CheckItemResult
@@ -954,16 +992,18 @@ namespace ClaudeEnvGuard.Core.Checks
                     FixLabel = fixAction != FixActionType.None ? "刷新多宿主 DNS 策略" : ""
                 };
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
+                context.DnsShortSummary = "DNS 无法确认";
                 return new CheckItemResult
                 {
                     Id = Id,
                     Title = Title,
                     Category = Category,
-                    Status = CheckStatus.Warn,
+                    Status = CheckStatus.Unknown,
                     Summary = "bash.ws 探测超时或失败（请重试或跑 WebRTC 深度检测）",
-                    Detail = ex.Message
+                    Detail = EnvParsers.FormatEvidence("bash.ws", ex.GetType().Name, "未取得有效数据，无法完成核验。")
                 };
             }
         }
@@ -994,7 +1034,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Info,
                     Summary = "未检测到 Chrome 默认配置目录（跳过）",
-                    Detail = $"检查路径：{localStatePath}"
+                    Detail = EnvParsers.FormatEvidence("Chrome Local State / Default Preferences", "未取得可读配置", "跳过浏览器设置检查。")
                 });
             }
 
@@ -1015,8 +1055,8 @@ namespace ClaudeEnvGuard.Core.Checks
                     ? "全局默认允许定位（请到 chrome://settings/content/location 关闭）"
                     : "未对 claude.ai 授权定位（安全）";
 
-            var chromeSource = $"本地 Chrome 配置（{localStatePath} 与 {prefsPath}）";
-            var chromeObs = $"DoH 模式={summary.DohMode ?? "automatic(默认)"} · DoH 模板={summary.DohTemplates ?? "(未自定义)"} · Accept-Language={summary.AcceptLanguages ?? "(默认)"}（首选={summary.PrimaryLanguage ?? "无"}） · 地理位置={geoStatus} · 代理模式={summary.ProxyMode ?? "(无覆盖)"}";
+            const string chromeSource = "Chrome Local State / Default Preferences";
+            var chromeObs = $"DoH 模式={summary.DohMode ?? "automatic(默认)"} · DoH 模板={(string.IsNullOrWhiteSpace(summary.DohTemplates) ? "未自定义" : "已配置")} · Accept-Language={summary.AcceptLanguages ?? "(默认)"}（首选={summary.PrimaryLanguage ?? "无"}） · 地理位置={geoStatus} · 代理模式={summary.ProxyMode ?? "(无覆盖)"}";
 
             if (warnings.Count > 0)
             {
@@ -1093,7 +1133,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Info,
                     Summary = "未配置内网域名（已跳过）",
-                    Detail = "可在同目录 appsettings.json 设置 InternalHost。"
+                    Detail = EnvParsers.FormatEvidence("appsettings.json 的 InternalHost", "未配置", "可选项目，未执行内网解析。")
                 };
             }
 
@@ -1111,15 +1151,15 @@ namespace ClaudeEnvGuard.Core.Checks
                         Title = Title,
                         Category = Category,
                         Status = CheckStatus.Info,
-                        Summary = $"{host} 解析超时（若不在公司网络属正常）",
-                        Detail = "DNS 查询在 4 秒内未响应。"
+                        Summary = "内网域名解析超时",
+                        Detail = EnvParsers.FormatEvidence("系统 DNS", "4 秒内未响应", "解析超时，无法核实内网访问。")
                     };
                 }
 
                 var addrs = await dnsTask.ConfigureAwait(false);
                 var ipv4 = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)?.ToString();
-                var hostSource = $"同目录 appsettings.json (InternalHost={host}) + 系统 DNS 解析 Dns.GetHostAddressesAsync({host})";
-                var hostObs = $"解析结果：{string.Join(", ", addrs.Select(a => a.ToString()))}";
+                const string hostSource = "InternalHost 的系统 DNS 解析（域名和地址已隐藏）";
+                var hostObs = $"共 {addrs.Length} 条记录，首个 IPv4 为{(ipv4 == null ? "空" : EnvParsers.IsPrivateIpv4(ipv4) ? "私网地址" : "非私网地址")}";
                 if (EnvParsers.IsPrivateIpv4(ipv4))
                 {
                     return new CheckItemResult
@@ -1128,11 +1168,11 @@ namespace ClaudeEnvGuard.Core.Checks
                         Title = Title,
                         Category = Category,
                         Status = CheckStatus.Ok,
-                        Summary = $"{host} → {ipv4}（内网解析正常）",
+                        Summary = "内网域名已解析到私网 IPv4 地址",
                         Detail = EnvParsers.FormatEvidence(
                             hostSource,
                             hostObs,
-                            "规则：解析结果属于 RFC1918 私网地址段（10.*/172.16-31.*/192.168.*），说明防泄露配置未误伤公司内网，判定通过。")
+                            "规则：解析结果属于 RFC1918 私网地址段（10.*/172.16-31.*/192.168.*），本项只验证解析结果。")
                     };
                 }
 
@@ -1142,13 +1182,14 @@ namespace ClaudeEnvGuard.Core.Checks
                     Title = Title,
                     Category = Category,
                     Status = CheckStatus.Warn,
-                    Summary = $"{host} 解析到非内网 IP：{ipv4 ?? "(空)"}",
+                    Summary = "内网域名未解析到私网 IPv4 地址",
                     Detail = EnvParsers.FormatEvidence(
                         hostSource,
                         hostObs,
                         "规则：未解析到 RFC1918 私网 IP（可能落入 Clash Fake-IP 或公网 DNS），请检查 nameserver-policy 与 fake-ip-filter 是否包含该内网域名。")
                 };
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 return new CheckItemResult
@@ -1157,8 +1198,8 @@ namespace ClaudeEnvGuard.Core.Checks
                     Title = Title,
                     Category = Category,
                     Status = CheckStatus.Info,
-                    Summary = $"{host} 当前无法解析（若不在公司网络属正常）",
-                    Detail = ex.Message
+                    Summary = "内网域名当前无法解析",
+                    Detail = EnvParsers.FormatEvidence("内网域名解析", ex.GetType().Name, "未取得有效数据，无法完成核验。")
                 };
             }
         }
@@ -1184,23 +1225,32 @@ namespace ClaudeEnvGuard.Core.Checks
                     using var sr = new StreamReader(fs);
                     rawSettings = sr.ReadToEnd();
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    return Task.FromResult(new CheckItemResult
+                    {
+                        Id = Id, Title = Title, Category = Category, Status = CheckStatus.Unknown,
+                        Summary = "无法读取 CLI 配置",
+                        Detail = EnvParsers.FormatEvidence("Claude settings.json", ex.GetType().Name, "无法确认配置内容。")
+                    });
+                }
             }
 
             var parsed = EnvParsers.ParseClaudeSettingsJson(rawSettings);
             var issues = new List<string>();
 
+            if (parsed.Invalid) issues.Add("settings.json 格式无效");
             if (!EnvParsers.IsOfficialAnthropicBaseUrl(envBaseUrl))
-                issues.Add($"环境变量 ANTHROPIC_BASE_URL 指向非官方地址 ({envBaseUrl})");
+                issues.Add($"环境变量 ANTHROPIC_BASE_URL 指向非官方地址 ({DiagnosticText.Endpoint(envBaseUrl)})");
 
             if (!EnvParsers.IsOfficialAnthropicBaseUrl(parsed.SettingsBaseUrl))
-                issues.Add($"settings.json 中 ANTHROPIC_BASE_URL 指向非官方地址 ({parsed.SettingsBaseUrl})");
+                issues.Add($"settings.json 中 ANTHROPIC_BASE_URL 指向非官方地址 ({DiagnosticText.Endpoint(parsed.SettingsBaseUrl)})");
 
             if (parsed.SettingsProxyEntries.Count > 0)
                 issues.Add($"settings.json 配有独立代理 ({string.Join(", ", parsed.SettingsProxyEntries)})");
 
-            var cliSource = $"环境变量 ANTHROPIC_BASE_URL + 本地配置 {settingsPath}（只读端点与代理字段，绝不读取密钥/Token）";
-            var cliObs = $"环境变量 ANTHROPIC_BASE_URL={envBaseUrl ?? "(未设置)"} · settings.json({(parsed.SettingsFileFound ? "存在" : "未找到")}) ANTHROPIC_BASE_URL={parsed.SettingsBaseUrl ?? "(未设置)"} · 代理项={(parsed.SettingsProxyEntries.Count > 0 ? string.Join("; ", parsed.SettingsProxyEntries) : "(无)")}";
+            const string cliSource = "环境变量 ANTHROPIC_BASE_URL 与 Claude settings.json（仅显示端点和代理变量名）";
+            var cliObs = $"环境变量端点={DiagnosticText.Endpoint(envBaseUrl)} · settings.json 端点={(parsed.Invalid ? "未知" : DiagnosticText.Endpoint(parsed.SettingsBaseUrl))} · 独立代理项={(parsed.Invalid ? "未知" : parsed.SettingsProxyEntries.Count > 0 ? string.Join(", ", parsed.SettingsProxyEntries) : "未设置")}";
 
             if (issues.Count > 0)
             {
@@ -1209,12 +1259,12 @@ namespace ClaudeEnvGuard.Core.Checks
                     Id = Id,
                     Title = Title,
                     Category = Category,
-                    Status = CheckStatus.Warn,
+                    Status = parsed.Invalid ? CheckStatus.Unknown : CheckStatus.Warn,
                     Summary = string.Join(" · ", issues),
                     Detail = EnvParsers.FormatEvidence(
                         cliSource,
                         cliObs,
-                        $"规则：存在非官方 api.anthropic.com 中转地址或独立代理配置时标为提示（命中：{string.Join("；", issues)}），避免 CLI 流量走第三方反代或与浏览器出口割裂。")
+                        parsed.Invalid ? "配置解析失败，无法确认端点和代理。" : "非官方端点或独立代理配置可能改变 CLI 的请求路径。")
                 });
             }
 
@@ -1228,7 +1278,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 Detail = EnvParsers.FormatEvidence(
                     cliSource,
                     cliObs,
-                    "规则：环境变量与 settings.json 均未配置非官方反代地址或冲突代理，CLI 默认直连官方端点并走系统 TUN，判定通过。")
+                    "规则：环境变量与 settings.json 均未配置非官方反代地址或冲突代理，本项只验证这些配置。")
             });
         }
     }
@@ -1266,8 +1316,16 @@ namespace ClaudeEnvGuard.Core.Checks
                     var stunSource = $"原生 RFC 5389 STUN UDP 探测 {host}:{port}（优先 stun.cloudflare.com:3478，回退 stun.l.google.com:19302）";
                     var stunObs = $"UDP 反射 IP={mappedIp} · 代理 IPv4 出口={expectedIpv4 ?? "(未知)"} · Claude TCP 出口={context.ExitIp ?? "(未知)"} · 往返耗时={rttMs} ms";
 
-                    if (!string.IsNullOrWhiteSpace(expectedIpv4)
-                        && !string.Equals(mappedIp, expectedIpv4, StringComparison.OrdinalIgnoreCase))
+                    if (string.IsNullOrWhiteSpace(expectedIpv4))
+                    {
+                        return new CheckItemResult
+                        {
+                            Id = Id, Title = Title, Category = Category, Status = CheckStatus.Unknown,
+                            Summary = "STUN 有响应，但缺少 IPv4 出口基准",
+                            Detail = EnvParsers.FormatEvidence(stunSource, stunObs, "无法验证 UDP 与 TCP 出口是否一致。")
+                        };
+                    }
+                    if (!string.Equals(mappedIp, expectedIpv4, StringComparison.OrdinalIgnoreCase))
                     {
                         return new CheckItemResult
                         {
@@ -1279,7 +1337,7 @@ namespace ClaudeEnvGuard.Core.Checks
                             Detail = EnvParsers.FormatEvidence(
                                 stunSource,
                                 stunObs,
-                                "红线规则：UDP STUN 反射 IP 与代理 IPv4 出口不一致，说明 UDP 流量绕过代理走了直连（存在真实宽带 IP 泄露风险），判定高风险。请检查 Clash TUN 与节点 UDP 转发。")
+                                "红线规则：UDP STUN 反射 IP 与代理 IPv4 出口不一致，存在 UDP 出口不一致风险，判定高风险。请检查 Clash TUN 与节点 UDP 转发。")
                         };
                     }
 
@@ -1293,7 +1351,7 @@ namespace ClaudeEnvGuard.Core.Checks
                         Detail = EnvParsers.FormatEvidence(
                             stunSource,
                             stunObs,
-                            "规则：UDP STUN 正常响应且反射 IP 与代理 IPv4 出口完全一致，无 UDP 绕过泄露且支持 QUIC/WebRTC 转发，判定通过。")
+                            "规则：UDP STUN 正常响应且反射 IP 与代理 IPv4 出口完全一致，本次 STUN 出口比对通过，未检测 QUIC。")
                     };
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1302,7 +1360,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 }
                 catch (Exception ex)
                 {
-                    lastError = $"{host}:{port} ({ex.Message})";
+                    lastError = $"{host}:{port} ({ex.GetType().Name})";
                 }
             }
 
@@ -1313,7 +1371,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 Category = Category,
                 Status = CheckStatus.Warn,
                 Summary = "UDP STUN 探测超时（节点可能未开启 UDP 转发，可能影响 Chrome QUIC/WebRTC）",
-                Detail = $"已依次探测 stun.cloudflare.com:3478 与 stun.l.google.com:19302。\n最后错误：{lastError}"
+                Detail = EnvParsers.FormatEvidence("Cloudflare / Google STUN", lastError ?? "未返回有效响应", "未能验证 UDP 出口。")
             };
         }
 
@@ -1379,7 +1437,7 @@ namespace ClaudeEnvGuard.Core.Checks
                             ? "红线规则：返回 403 或命中 cf-mitigated 质询，说明该出口 IP 已被 Cloudflare WAF 或 Anthropic 地区策略拦截，判定高风险。"
                             : "规则：收到非预期的 HTTP 状态码或内容类型，标为提示建议复核。";
                     var detail = EnvParsers.FormatEvidence(
-                        "GET https://api.anthropic.com/v1/messages（零 Cookie / 零 Token 匿名探测，绝不携带账号信息）",
+                        "GET https://api.anthropic.com/v1/messages（不附加账号密钥）",
                         $"HTTP {code} · Content-Type={contentType ?? "(无)"} · CF-RAY={cfRay ?? "(无)"} · cf-mitigated={hasCfMitigated} · 耗时={sw.ElapsedMilliseconds} ms",
                         apiBasis);
 
@@ -1411,7 +1469,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 Category = Category,
                 Status = CheckStatus.Fail,
                 Summary = "无法连接 api.anthropic.com（Claude Code CLI 可能不可用）",
-                Detail = lastEx?.Message ?? "连接超时"
+                Detail = EnvParsers.FormatEvidence("api.anthropic.com/v1/messages", lastEx?.GetType().Name ?? "连接超时", "无法确认 API 连通性。")
             };
         }
     }
@@ -1436,7 +1494,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Info,
                     Summary = "未找到 clash-verge.yaml（跳过深度配置审计）",
-                    Detail = $"检查路径：{_settings.ClashConfigPath}"
+                    Detail = EnvParsers.FormatEvidence("Clash 配置", "文件不存在", "未执行配置审计。")
                 });
             }
 
@@ -1452,9 +1510,9 @@ namespace ClaudeEnvGuard.Core.Checks
                     Id = Id,
                     Title = Title,
                     Category = Category,
-                    Status = CheckStatus.Info,
+                    Status = CheckStatus.Unknown,
                     Summary = "无法读取 clash-verge.yaml",
-                    Detail = ex.Message
+                    Detail = EnvParsers.FormatEvidence("Clash 配置", ex.GetType().Name, "未取得有效数据，无法完成核验。")
                 });
             }
 
@@ -1462,6 +1520,9 @@ namespace ClaudeEnvGuard.Core.Checks
             var fails = new List<string>();
             var warns = new List<string>();
 
+            var incomplete = !audit.Found || !audit.DnsIpv6.HasValue || !audit.RespectRules.HasValue
+                || !audit.HasNameserver || audit.UnsupportedList;
+            if (incomplete) warns.Add("DNS 关键字段缺失或列表格式无法识别");
             if (audit.DnsIpv6 == true) warns.Add("dns.ipv6 为 true（建议关闭）");
             if (audit.RespectRules == false) warns.Add("dns.respect-rules 为 false（DNS 可能不按分流走代理）");
             if (audit.HasAutoSelectDnsBinding) warns.Add("nameserver 绑定了 #自动选择/#故障转移（易跨区脱节）");
@@ -1469,72 +1530,36 @@ namespace ClaudeEnvGuard.Core.Checks
 
             if (audit.HasClaudeUsGroup)
             {
+                if (!audit.ClaudeUsNodes.Contains("REJECT", StringComparer.OrdinalIgnoreCase)
+                    || audit.ClaudeUsNodes.All(n => n.Equals("REJECT", StringComparison.OrdinalIgnoreCase)))
+                {
+                    incomplete = true;
+                    warns.Add("Claude-US 未同时识别到节点和 REJECT");
+                }
                 if (audit.ClaudeUsPollutedNodes.Count > 0)
-                    fails.Add($"Claude-US 熔断组混入非美/不安全项：{string.Join(", ", audit.ClaudeUsPollutedNodes)}");
+                    fails.Add($"Claude-US 中有 {audit.ClaudeUsPollutedNodes.Count} 个不符合名称规则的节点或直连项");
                 if (!audit.HasClaudeUsRules)
-                    warns.Add("已建 Claude-US 组但缺少 claude.ai/anthropic.com 前置分流规则");
+                    warns.Add("已建 Claude-US 组但缺少 claude.ai/anthropic.com 分流规则");
                 if (!audit.HasClaudeUsDnsPolicy)
                     warns.Add("Claude-US 缺少 nameserver-policy 独立 DNS 锁定");
             }
 
-            var guardDesc = audit.HasClaudeUsGroup
-                ? $"已启用 Claude-US 硬熔断（{audit.ClaudeUsNodes.Count} 项：{string.Join(", ", audit.ClaudeUsNodes)}）"
-                : "未配置独立 Claude-US 熔断组（可选）";
-
-            var clashSource = $"Clash Verge 生效配置（{_settings.ClashConfigPath}）";
-            var clashObs = $"dns.ipv6={audit.DnsIpv6?.ToString() ?? "(未设)"} · dns.respect-rules={audit.RespectRules?.ToString() ?? "(未设)"} · nameserver 绑自动选择={audit.HasAutoSelectDnsBinding} · 主 nameserver 含国内 DNS={audit.HasDomesticDefaultNameserver} · {guardDesc} · 前置分流规则={audit.HasClaudeUsRules} · 独立 DNS 锁定={audit.HasClaudeUsDnsPolicy}";
-
-            if (fails.Count > 0)
-            {
-                return Task.FromResult(new CheckItemResult
-                {
-                    Id = Id,
-                    Title = Title,
-                    Category = Category,
-                    Status = CheckStatus.Fail,
-                    Summary = string.Join("；", fails),
-                    Detail = EnvParsers.FormatEvidence(
-                        clashSource,
-                        clashObs,
-                        $"红线规则：Claude-US 硬熔断组内只允许美国节点与 REJECT 兜底，检出混入不安全项（{string.Join("；", fails)}），判定高风险。"),
-                    FixAction = FixActionType.OpenClashVergeGuide,
-                    FixLabel = "打开 Clash Verge"
-                });
-            }
-
-            if (warns.Count > 0)
-            {
-                return Task.FromResult(new CheckItemResult
-                {
-                    Id = Id,
-                    Title = Title,
-                    Category = Category,
-                    Status = CheckStatus.Warn,
-                    Summary = string.Join(" · ", warns),
-                    Detail = EnvParsers.FormatEvidence(
-                        clashSource,
-                        clashObs,
-                        $"规则：存在可能引发 DNS 泄露或跨区脱节的 Clash 配置项（{string.Join("；", warns)}），标为提示。"),
-                    FixAction = FixActionType.OpenClashVergeGuide,
-                    FixLabel = "打开 Clash Verge"
-                });
-            }
-
-            var okMsg = audit.HasClaudeUsGroup
-                ? $"DNS 规则合规 · Claude-US 4 层硬熔断完好（仅美国节点 + REJECT）"
-                : "DNS 防泄露配置合规（ipv6=false · respect-rules=true · 无 #自动选择）";
-
+            const string source = "Clash 配置文件（静态审计）";
+            var nodes = audit.HasClaudeUsGroup ? $"识别到 {audit.ClaudeUsNodes.Count} 项" : "未识别到该组";
+            var observed = $"dns.ipv6={audit.DnsIpv6?.ToString() ?? "未设"} · respect-rules={audit.RespectRules?.ToString() ?? "未设"}"
+                + $" · 已识别 nameserver={audit.HasNameserver} · 自动选择={audit.HasAutoSelectDnsBinding} · 国内 DNS={audit.HasDomesticDefaultNameserver}"
+                + $" · Claude-US={nodes} · 分流规则={audit.HasClaudeUsRules} · DNS 策略={audit.HasClaudeUsDnsPolicy}";
+            var status = fails.Count > 0 ? CheckStatus.Fail : incomplete ? CheckStatus.Unknown :
+                warns.Count > 0 ? CheckStatus.Warn : CheckStatus.Ok;
+            var summary = status == CheckStatus.Ok
+                ? (audit.HasClaudeUsGroup ? "DNS 及 Claude-US 节点名称、REJECT 和关联规则检查通过" : "已检查的 DNS 配置符合要求")
+                : string.Join(" · ", fails.Concat(warns));
             return Task.FromResult(new CheckItemResult
             {
-                Id = Id,
-                Title = Title,
-                Category = Category,
-                Status = CheckStatus.Ok,
-                Summary = okMsg,
-                Detail = EnvParsers.FormatEvidence(
-                    clashSource,
-                    clashObs,
-                    "规则：DNS 关闭 IPv6、遵循分流规则、未硬绑 #自动选择且主 nameserver 无国内 DNS（若建有 Claude-US 则仅含美国节点 + REJECT 且分流/DNS 全锁死），判定通过。")
+                Id = Id, Title = Title, Category = Category, Status = status, Summary = summary,
+                Detail = EnvParsers.FormatEvidence(source, observed, summary + "。仅检查静态字段与名称，不验证运行时分流或节点地区。"),
+                FixAction = status == CheckStatus.Ok ? FixActionType.None : FixActionType.OpenClashVergeGuide,
+                FixLabel = status == CheckStatus.Ok ? "" : "打开 Clash Verge"
             });
         }
     }

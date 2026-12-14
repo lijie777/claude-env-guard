@@ -15,7 +15,7 @@ using ClaudeEnvGuard.ViewModels;
 
 namespace ClaudeEnvGuard.Tests
 {
-    internal static class Program
+    internal static partial class Program
     {
         private static int _passed;
         private static int _failed;
@@ -49,7 +49,7 @@ namespace ClaudeEnvGuard.Tests
 
             // 2. ip-api JSON parsing & timezone delta
             var ipApi = EnvParsers.ParseIpApiJson("{\"status\":\"success\",\"country\":\"United States\",\"countryCode\":\"US\",\"regionName\":\"Oregon\",\"city\":\"Boardman\",\"timezone\":\"America/Los_Angeles\",\"offset\":-28800,\"isp\":\"Example Cloud\",\"as\":\"AS64496\",\"mobile\":false,\"proxy\":false,\"hosting\":true}");
-            Assert(ipApi.Success && ipApi.CountryCode == "US" && ipApi.Hosting && !ipApi.Proxy && ipApi.OffsetSeconds == -28800, "ParseIpApiJson parses fields");
+            Assert(ipApi.Success && ipApi.CountryCode == "US" && ipApi.Hosting == true && ipApi.Proxy == false && ipApi.OffsetSeconds == -28800, "ParseIpApiJson parses fields");
             Assert(!EnvParsers.ParseIpApiJson("{\"status\":\"fail\"}").Success, "ParseIpApiJson handles fail status");
             Assert(EnvParsers.MapIanaToWindowsTimezone("America/Los_Angeles") == "Pacific Standard Time", "MapIanaToWindowsTimezone maps Los Angeles");
             Assert(EnvParsers.MapIanaToWindowsTimezone("Asia/Tokyo") == "Tokyo Standard Time", "MapIanaToWindowsTimezone maps Tokyo");
@@ -292,7 +292,7 @@ rules:
                 @"{""status"":""ok"",""203.0.113.12"":{""devices"":{""address"":12,""subnet"":90},""risk"":66,""vpn"":""yes"",""proxy"":""yes"",""type"":""VPN"",""operator"":{""name"":""Mullvad""}}}",
                 "203.0.113.12");
             var pcVpnEval = EnvParsers.EvaluateProxyCheck(pcVpn, "203.0.113.12");
-            Assert(pcVpn.Success && pcVpn.Vpn && pcVpn.OperatorName == "Mullvad" && pcVpnEval.Status == CheckStatus.Fail && pcVpnEval.Summary.Contains("Mullvad"),
+            Assert(pcVpn.Success && pcVpn.Vpn == true && pcVpn.OperatorName == "Mullvad" && pcVpnEval.Status == CheckStatus.Fail && pcVpnEval.Summary.Contains("Mullvad"),
                 "EvaluateProxyCheck fails on confirmed VPN/Proxy and shows operator");
 
             var pcHighRisk = EnvParsers.ParseProxyCheckJson(
@@ -427,6 +427,8 @@ rules:
             Assert(detailedReport.Contains("【数据来源】https://example.com") && detailedReport.Contains("【判定依据】rule=1"),
                 "BuildTextReport includes indented structured Detail evidence");
 
+            await RunRegressionTestsAsync();
+
             Console.WriteLine($"\nSummary: {_passed} passed, {_failed} failed.");
             return _failed == 0 ? 0 : 1;
         }
@@ -454,8 +456,9 @@ rules:
             Console.WriteLine($"[{deepRes.Status,-4}] {deepRes.Title} ({dSw.Elapsed.TotalSeconds:F1}s): {deepRes.Summary}");
             Console.WriteLine(deepRes.Detail);
 
-            var fails = results.Values.Count(x => x.Status == CheckStatus.Fail) + (deepRes.Status == CheckStatus.Fail ? 1 : 0);
-            return fails == 0 ? 0 : 2;
+            var blocked = results.Values.Append(deepRes)
+                .Any(x => x.Status == CheckStatus.Fail || CheckItemResult.IsUnresolved(x.Category, x.Status));
+            return blocked ? 2 : 0;
         }
     }
 }

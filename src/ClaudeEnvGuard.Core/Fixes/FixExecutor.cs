@@ -9,6 +9,8 @@ using System.Threading.Tasks;
 using ClaudeEnvGuard.Core.Models;
 using Microsoft.Win32;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("ClaudeEnvGuard.Tests")]
+
 namespace ClaudeEnvGuard.Core.Fixes
 {
     public sealed class FixOutcome
@@ -52,6 +54,8 @@ namespace ClaudeEnvGuard.Core.Fixes
             if (requested.Count == 0) return new List<string>();
 
             return NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == OperationalStatus.Up &&
+                    (n.NetworkInterfaceType == NetworkInterfaceType.Ethernet || n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211))
                 .Select(n => n.Name)
                 .Where(name => requested.Contains(name))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -80,14 +84,16 @@ namespace ClaudeEnvGuard.Core.Fixes
                 "if(-not(Test-Path $p)){New-Item -Path $p -Force|Out-Null};" +
                 "New-ItemProperty -Path $p -Name 'DisableSmartNameResolution' -Value 1 -PropertyType DWord -Force|Out-Null;" +
                 "gpupdate /target:computer /force|Out-Null;" +
-                "Clear-DnsClientCache";
+                "if($LASTEXITCODE -ne 0){throw 'gpupdate'};" +
+                "Clear-DnsClientCache;" +
+                "if((Get-ItemProperty -Path $p -Name DisableSmartNameResolution).DisableSmartNameResolution -ne 1){throw 'DNS policy'}";
 
-            var (ok, err) = await RunPowerShellCommandAsync(script, requireAdmin: true).ConfigureAwait(false);
+            var (ok, err, started) = await RunPowerShellCommandAsync(script, requireAdmin: true).ConfigureAwait(false);
             return new FixOutcome
             {
                 Success = ok,
                 Message = ok ? "已禁用 Windows 多宿主并发 DNS 并刷新组策略与缓存。" : $"修复失败或已取消：{err}",
-                ShouldRecheck = ok
+                ShouldRecheck = started
             };
         }
 
@@ -97,9 +103,10 @@ namespace ClaudeEnvGuard.Core.Fixes
                 return new FixOutcome { Success = false, Message = "目标时区 ID 不在系统合法时区列表中，已拒绝执行。" };
 
             var safeId = windowsTzId!.Trim().Replace("'", "''");
-            var script = $"Set-TimeZone -Id '{safeId}'";
-            var (ok, err) = await RunPowerShellCommandAsync(script, requireAdmin: true).ConfigureAwait(false);
-            if (ok)
+            var script = $"Set-TimeZone -Id '{safeId}';[TimeZoneInfo]::ClearCachedData();" +
+                $"if((Get-TimeZone).Id -ne '{safeId}'){{throw 'time zone'}}";
+            var (ok, err, started) = await RunPowerShellCommandAsync(script, requireAdmin: true).ConfigureAwait(false);
+            if (started)
             {
                 TimeZoneInfo.ClearCachedData();
             }
@@ -107,8 +114,28 @@ namespace ClaudeEnvGuard.Core.Fixes
             {
                 Success = ok,
                 Message = ok ? $"系统时区已切换为：{windowsTzId}（重开 Chrome 标签页后浏览器侧同步生效）。" : $"切换时区失败或已取消：{err}",
-                ShouldRecheck = ok
+                ShouldRecheck = started
             };
+        }
+
+        internal static string BuildIpv6Script(IEnumerable<string> names)
+        {
+            var quoted = string.Join(",", names.Select(n => $"'{n.Replace("'", "''")}'"));
+            // Re-enumerate at elevation time. Pass binding objects, never wildcard patterns.
+            return "$requested=@(" + quoted + ");" +
+                "$targets=@(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' -and $_.Name -in $requested });" +
+                "if(!$targets.Count){throw 'no active physical adapter'};" +
+                "$before=@(Get-NetAdapterBinding -ComponentID ms_tcpip6);" +
+                "foreach($nic in $targets){" +
+                    "$binding=@($before | Where-Object { $_.Name -eq $nic.Name });" +
+                    "if($binding.Count -ne 1){throw 'binding missing'};" +
+                    "if($binding[0].Enabled){Disable-NetAdapterBinding -InputObject $binding[0] -Confirm:$false}" +
+                "};" +
+                "$after=@(Get-NetAdapterBinding -ComponentID ms_tcpip6);" +
+                "foreach($nic in $targets){" +
+                    "$binding=@($after | Where-Object { $_.Name -eq $nic.Name });" +
+                    "if($binding.Count -ne 1 -or $binding[0].Enabled -ne $false){throw 'binding not verified'}" +
+                "}";
         }
 
         private static async Task<FixOutcome> RunDisableIpv6Async(string? adapterNamesCsv)
@@ -117,13 +144,13 @@ namespace ClaudeEnvGuard.Core.Fixes
             if (validNames.Count == 0)
                 return new FixOutcome { Success = false, Message = "未匹配到系统中存在的活跃物理网卡，已取消执行。" };
 
-            var commands = string.Join(";", validNames.Select(n => $"Disable-NetAdapterBinding -Name '{n.Replace("'", "''")}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue"));
-            var (ok, err) = await RunPowerShellCommandAsync(commands, requireAdmin: true).ConfigureAwait(false);
+            var commands = BuildIpv6Script(validNames);
+            var (ok, err, started) = await RunPowerShellCommandAsync(commands, requireAdmin: true).ConfigureAwait(false);
             return new FixOutcome
             {
                 Success = ok,
-                Message = ok ? $"已关闭物理网卡 ({string.Join(", ", validNames)}) 的 IPv6 绑定。" : $"关闭 IPv6 失败或已取消：{err}",
-                ShouldRecheck = ok
+                Message = ok ? "已逐项确认匹配的活跃物理网卡 IPv6 绑定均已关闭。" : $"关闭 IPv6 失败或已取消：{err}",
+                ShouldRecheck = started
             };
         }
 
@@ -134,6 +161,8 @@ namespace ClaudeEnvGuard.Core.Fixes
                 using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", writable: true);
                 if (key == null) return new FixOutcome { Success = false, Message = "无法打开系统代理注册表项。" };
                 key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                if (key.GetValue("ProxyEnable") is not int actual || actual != 0)
+                    return new FixOutcome { Success = false, Message = "写入后未能确认系统代理已关闭。", ShouldRecheck = true };
                 return new FixOutcome
                 {
                     Success = true,
@@ -320,13 +349,17 @@ namespace ClaudeEnvGuard.Core.Fixes
             return null;
         }
 
-        private static async Task<(bool Ok, string Error)> RunPowerShellCommandAsync(string command, bool requireAdmin)
+        internal static string CheckedScript(string command) =>
+            "$ErrorActionPreference='Stop';try{" + command + "}catch{exit 1}";
+
+        private static async Task<(bool Ok, string Error, bool Started)> RunPowerShellCommandAsync(string command, bool requireAdmin)
         {
             return await Task.Run(() =>
             {
+                bool started = false;
                 try
                 {
-                    var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(command));
+                    var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(CheckedScript(command)));
                     var needElevate = requireAdmin && !IsRunningAsAdministrator();
                     var psi = new ProcessStartInfo
                     {
@@ -340,30 +373,26 @@ namespace ClaudeEnvGuard.Core.Fixes
                         psi.Verb = "runas";
                         psi.WindowStyle = ProcessWindowStyle.Hidden;
                     }
-                    else
-                    {
-                        psi.RedirectStandardError = true;
-                    }
 
                     using var proc = Process.Start(psi);
-                    if (proc == null) return (false, "无法启动 PowerShell 进程");
+                    if (proc == null) return (false, "无法启动 PowerShell 进程", false);
+                    started = true;
                     proc.WaitForExit(30000);
                     if (!proc.HasExited)
                     {
                         try { proc.Kill(); } catch { }
-                        return (false, "命令执行超时");
+                        return (false, "命令执行超时，可能仅部分生效", true);
                     }
-                    if (proc.ExitCode == 0) return (true, "");
-                    var err = needElevate ? $"退出码 {proc.ExitCode}" : proc.StandardError.ReadToEnd().Trim();
-                    return (false, string.IsNullOrWhiteSpace(err) ? $"退出码 {proc.ExitCode}" : err);
+                    if (proc.ExitCode == 0) return (true, "", true);
+                    return (false, $"命令或结果校验失败（退出码 {proc.ExitCode}），可能仅部分生效。", true);
                 }
                 catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
                 {
-                    return (false, "用户取消了管理员 UAC 授权");
+                    return (false, "用户取消了管理员 UAC 授权", false);
                 }
                 catch (Exception ex)
                 {
-                    return (false, ex.Message);
+                    return (false, ex.Message, started);
                 }
             }).ConfigureAwait(false);
         }

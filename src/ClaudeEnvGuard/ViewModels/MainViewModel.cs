@@ -13,6 +13,9 @@ using ClaudeEnvGuard.Core.Checks;
 using ClaudeEnvGuard.Core.Fixes;
 using ClaudeEnvGuard.Core.Models;
 using ClaudeEnvGuard.Core.Services;
+using ClaudeEnvGuard.Core.Parsers;
+
+[assembly: InternalsVisibleTo("ClaudeEnvGuard.Tests")]
 
 namespace ClaudeEnvGuard.ViewModels
 {
@@ -21,6 +24,9 @@ namespace ClaudeEnvGuard.ViewModels
         private readonly AppSettings _settings;
         private readonly EnvCheckOrchestrator _orchestrator;
         private readonly DeepWebRtcCheck _deepWebRtcCheck;
+        private readonly Func<Action<CheckItemResult>, CancellationToken, Task<EnvContext>> _runQuick;
+        private readonly Func<EnvContext, CancellationToken, Task<CheckItemResult>> _runDeep;
+        private readonly Func<FixActionType, string?, Task<FixOutcome>> _executeFix;
         private readonly Dictionary<string, CheckItemViewModel> _itemMap = new();
         private CancellationTokenSource? _quickCts;
         private CancellationTokenSource? _deepCts;
@@ -32,6 +38,7 @@ namespace ClaudeEnvGuard.ViewModels
         private bool _hasCompletedQuickCheck;
         private int _lastFailCount;
         private int _lastWarnCount;
+        private int _unresolvedRedLines;
         private string _bannerTitle = "准备就绪，正在启动快速体检...";
         private string _bannerSubTitle = "检测 TUN、DNS 泄露、IPv6、Cloudflare 接入与时区一致性";
         private Brush _bannerAccent = Freeze("#3B82F6");
@@ -59,11 +66,19 @@ namespace ClaudeEnvGuard.ViewModels
         public bool IsAdmin { get; } = FixExecutor.IsRunningAsAdministrator();
         public string AdminBadgeText => IsAdmin ? "管理员模式" : "标准权限（修复时按需提权）";
 
-        public MainViewModel()
+        public MainViewModel() : this(null, null, null) { }
+
+        internal MainViewModel(
+            Func<Action<CheckItemResult>, CancellationToken, Task<EnvContext>>? runQuick,
+            Func<EnvContext, CancellationToken, Task<CheckItemResult>>? runDeep,
+            Func<FixActionType, string?, Task<FixOutcome>>? executeFix)
         {
             _settings = AppSettings.Load();
             _orchestrator = new EnvCheckOrchestrator(_settings);
             _deepWebRtcCheck = new DeepWebRtcCheck();
+            _runQuick = runQuick ?? _orchestrator.RunQuickChecksAsync;
+            _runDeep = runDeep ?? _deepWebRtcCheck.RunAsync;
+            _executeFix = executeFix ?? FixExecutor.ExecuteAsync;
 
             foreach (var item in _orchestrator.CreateInitialPlaceholders())
             {
@@ -77,11 +92,11 @@ namespace ClaudeEnvGuard.ViewModels
                 }
             }
 
-            RunQuickCommand = new AsyncRelayCommand(_ => RunQuickAsync(), _ => !IsQuickRunning, ex => ToastMessage = $"快速体检异常：{ex.Message}");
-            RunDeepWebRtcCommand = new AsyncRelayCommand(_ => RunDeepWebRtcAsync(), _ => !IsDeepRunning, ex => ToastMessage = $"深度检测异常：{ex.Message}");
-            FixItemCommand = new AsyncRelayCommand(p => RunFixAsync(p as CheckItemViewModel), _ => !IsFixing && !IsQuickRunning, ex => ToastMessage = $"修复执行异常：{ex.Message}");
-            RestoreBeijingTzCommand = new AsyncRelayCommand(_ => RunRestoreBeijingTzAsync(), _ => !IsFixing, ex => ToastMessage = $"恢复时区异常：{ex.Message}");
-            CopyReportCommand = new RelayCommand(_ => CopyReport());
+            RunQuickCommand = new AsyncRelayCommand(_ => RunQuickAsync(), _ => !IsBusy, ex => ToastMessage = $"快速体检异常：{ex.Message}");
+            RunDeepWebRtcCommand = new AsyncRelayCommand(_ => RunDeepWebRtcAsync(), _ => CanRunDeep, ex => ToastMessage = $"深度检测异常：{ex.Message}");
+            FixItemCommand = new AsyncRelayCommand(p => RunFixAsync(p as CheckItemViewModel), _ => !IsBusy, ex => ToastMessage = $"修复执行异常：{ex.Message}");
+            RestoreBeijingTzCommand = new AsyncRelayCommand(_ => RunRestoreBeijingTzAsync(), _ => !IsBusy, ex => ToastMessage = $"恢复时区异常：{ex.Message}");
+            CopyReportCommand = new RelayCommand(_ => CopyReport(), _ => !IsBusy && _hasCompletedQuickCheck);
             OpenClashCommand = new RelayCommand(_ =>
             {
                 var res = FixExecutor.OpenClashVerge();
@@ -112,10 +127,7 @@ namespace ClaudeEnvGuard.ViewModels
             {
                 _isQuickRunning = value;
                 OnPropertyChanged();
-                OnPropertyChanged(nameof(IsBusy));
-                RunQuickCommand.RaiseCanExecuteChanged();
-                FixItemCommand.RaiseCanExecuteChanged();
-                NotifyLaunchStateChanged();
+                NotifyBusyChanged();
             }
         }
 
@@ -126,8 +138,7 @@ namespace ClaudeEnvGuard.ViewModels
             {
                 _isDeepRunning = value;
                 OnPropertyChanged();
-                OnPropertyChanged(nameof(IsBusy));
-                RunDeepWebRtcCommand.RaiseCanExecuteChanged();
+                NotifyBusyChanged();
             }
         }
 
@@ -138,23 +149,30 @@ namespace ClaudeEnvGuard.ViewModels
             {
                 _isFixing = value;
                 OnPropertyChanged();
-                OnPropertyChanged(nameof(IsBusy));
-                FixItemCommand.RaiseCanExecuteChanged();
-                RestoreBeijingTzCommand.RaiseCanExecuteChanged();
+                NotifyBusyChanged();
             }
         }
 
         public bool IsBusy => IsQuickRunning || IsDeepRunning || IsFixing;
-        public bool IsSafeToLaunchClaude => _hasCompletedQuickCheck && !IsQuickRunning && _lastFailCount == 0;
-        public string LaunchGateHint => IsQuickRunning
-            ? "正在体检中，完成后自动解锁启动按钮..."
-            : !_hasCompletedQuickCheck
-                ? "等待首次快速体检完成..."
-                : _lastFailCount > 0
-                    ? $"检测到 {_lastFailCount} 项高风险红线问题，已锁定启动按钮（请先修复）"
-                    : _lastWarnCount > 0
-                        ? $"核心红线已通过（有 {_lastWarnCount} 项次要提示），可直接启动 Claude"
-                        : "环境全绿，可一键启动 Claude 网页版或 Claude Code CLI";
+        private bool CanRunDeep => !IsBusy && _hasCompletedQuickCheck && !string.IsNullOrWhiteSpace(_lastContext?.ExitIp);
+        public bool IsSafeToLaunchClaude => _hasCompletedQuickCheck && !IsBusy && _lastFailCount == 0 && _unresolvedRedLines == 0;
+        public string LaunchGateHint => IsBusy ? "检测或修复中，暂时锁定启动按钮"
+            : !_hasCompletedQuickCheck ? "等待快速体检完成"
+            : _lastFailCount > 0 ? $"有 {_lastFailCount} 项高风险，请处理后复测"
+            : _unresolvedRedLines > 0 ? $"有 {_unresolvedRedLines} 项红线检测未确认，请复测"
+            : _lastWarnCount > 0 ? $"未发现阻断项，仍有 {_lastWarnCount} 项提示或未确认结果"
+            : "本轮已执行的检查未发现阻断项";
+
+        private void NotifyBusyChanged()
+        {
+            OnPropertyChanged(nameof(IsBusy));
+            RunQuickCommand.RaiseCanExecuteChanged();
+            RunDeepWebRtcCommand.RaiseCanExecuteChanged();
+            FixItemCommand.RaiseCanExecuteChanged();
+            RestoreBeijingTzCommand.RaiseCanExecuteChanged();
+            CopyReportCommand.RaiseCanExecuteChanged();
+            NotifyLaunchStateChanged();
+        }
 
         private void NotifyLaunchStateChanged()
         {
@@ -180,12 +198,22 @@ namespace ClaudeEnvGuard.ViewModels
 
         public async Task RunQuickAsync()
         {
+            if (IsBusy) return;
             _quickCts?.Cancel();
             _quickCts?.Dispose();
             _quickCts = new CancellationTokenSource();
             var ct = _quickCts.Token;
 
             IsQuickRunning = true;
+            _hasCompletedQuickCheck = false;
+            _lastContext = null;
+            var previousDeep = _itemMap["deep_webrtc"].Status;
+            foreach (var item in _orchestrator.CreateInitialPlaceholders())
+            {
+                // A quick scan cannot clear an unresolved browser finding.
+                var requireDeep = item.Id == "deep_webrtc" && (previousDeep == CheckStatus.Fail || previousDeep == CheckStatus.Unknown);
+                _itemMap[item.Id].Apply(requireDeep ? _deepWebRtcCheck.Inconclusive("上次浏览器检测未通过，请重新运行深度检测") : item);
+            }
             ToastMessage = "";
             BannerTitle = "正在并发体检当前网络与环境...";
             BannerSubTitle = "各项完成后将实时刷新（预计 5～10 秒）";
@@ -197,17 +225,19 @@ namespace ClaudeEnvGuard.ViewModels
             var sw = Stopwatch.StartNew();
             try
             {
-                var ctx = await _orchestrator.RunQuickChecksAsync(result =>
+                var ctx = await _runQuick(result =>
                 {
                     var dispatcher = Application.Current?.Dispatcher;
-                    if (dispatcher == null || dispatcher.HasShutdownStarted) return;
-                    dispatcher.Invoke(() =>
+                    void Apply()
                     {
-                        if (_itemMap.TryGetValue(result.Id, out var vm))
+                        if (!ct.IsCancellationRequested && _itemMap.TryGetValue(result.Id, out var vm))
                             vm.Apply(result);
-                    });
+                    }
+                    if (dispatcher == null || dispatcher.CheckAccess()) Apply();
+                    else if (!dispatcher.HasShutdownStarted) dispatcher.Invoke(Apply);
                 }, ct);
 
+                ct.ThrowIfCancellationRequested();
                 _lastContext = ctx;
                 _hasCompletedQuickCheck = true;
                 sw.Stop();
@@ -215,7 +245,7 @@ namespace ClaudeEnvGuard.ViewModels
             }
             catch (OperationCanceledException)
             {
-                // Replaced by newer check run
+                BannerTitle = "快速体检已取消，尚未确认当前环境";
             }
             finally
             {
@@ -223,8 +253,9 @@ namespace ClaudeEnvGuard.ViewModels
             }
         }
 
-        private async Task RunDeepWebRtcAsync()
+        internal async Task RunDeepWebRtcAsync()
         {
+            if (!CanRunDeep) return;
             _deepCts?.Cancel();
             _deepCts?.Dispose();
             _deepCts = new CancellationTokenSource();
@@ -233,30 +264,33 @@ namespace ClaudeEnvGuard.ViewModels
             IsDeepRunning = true;
             ToastMessage = "正在拉起本机无头浏览器访问 ipleak.net 实测 WebRTC 与浏览器 DNS（约 12 秒）...";
 
-            if (_itemMap.TryGetValue("deep_webrtc", out var deepVm))
+            var deepVm = _itemMap["deep_webrtc"];
+            deepVm.Apply(new CheckItemResult
             {
-                deepVm.Apply(new CheckItemResult
-                {
-                    Id = deepVm.Id,
-                    Title = deepVm.Title,
-                    Category = deepVm.Category,
-                    Status = CheckStatus.Running,
-                    Summary = "正在通过无头 Chrome/Edge 探测 WebRTC 与 DNS..."
-                });
-            }
-
+                Id = deepVm.Id, Title = deepVm.Title, Category = deepVm.Category,
+                Status = CheckStatus.Running, Summary = "正在探测 WebRTC 与浏览器 DNS...",
+                Detail = EnvParsers.FormatEvidence("ipleak.net", "检测中", "等待浏览器结果。")
+            });
+            BannerTitle = "浏览器深度检测中";
+            BannerSubTitle = "等待本轮浏览器检测完成";
             try
             {
-                var ctx = _lastContext ?? new EnvContext();
-                var res = await _deepWebRtcCheck.RunAsync(ctx, ct);
-                if (deepVm != null) deepVm.Apply(res);
+                CheckItemResult result;
+                try
+                {
+                    result = await _runDeep(_lastContext!, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    result = _deepWebRtcCheck.Inconclusive("深度检测超时或已取消");
+                }
+                catch (Exception ex)
+                {
+                    result = _deepWebRtcCheck.Inconclusive($"深度检测异常（{ex.GetType().Name}）");
+                }
+                deepVm.Apply(result);
                 RefreshSummaryBanner(_lastContext, null);
-                ToastMessage = res.Status == CheckStatus.Ok
-                    ? "浏览器 WebRTC 深度检测完成：无泄露。"
-                    : $"浏览器 WebRTC 深度检测完成：{res.Summary}";
-            }
-            catch (OperationCanceledException)
-            {
+                ToastMessage = $"浏览器深度检测：{result.Summary}";
             }
             finally
             {
@@ -266,62 +300,51 @@ namespace ClaudeEnvGuard.ViewModels
 
         private async Task RunFixAsync(CheckItemViewModel? item)
         {
-            if (item == null || !item.CanFix) return;
+            if (IsBusy || item == null || !item.CanFix) return;
 
             if (item.FixAction == FixActionType.DisableIpv6)
             {
                 var confirm = MessageBox.Show(
-                    "关闭物理网卡的 IPv6 绑定可彻底防止 IPv6 泄露，但可能影响国内校园网、NAS 远程直连或 PT 下载。\n\n确认现在关闭吗？（随时可在网卡属性重新勾选恢复）",
+                    "关闭当前匹配的活跃物理网卡 IPv6 绑定将影响 IPv6 连接，但可能影响国内校园网、NAS 远程直连或 PT 下载。\n\n确认现在关闭吗？（随时可在网卡属性重新勾选恢复）",
                     "确认关闭物理网卡 IPv6",
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Warning);
                 if (confirm != MessageBoxResult.Yes) return;
             }
 
-            IsFixing = true;
-            try
-            {
-                ToastMessage = $"正在执行修复：{item.FixLabel}...";
-                var outcome = await FixExecutor.ExecuteAsync(item.FixAction, item.FixPayload);
-                ToastMessage = outcome.Message;
-
-                if (outcome.ShouldRecheck)
-                {
-                    IsFixing = false;
-                    await RunQuickAsync();
-                }
-            }
-            finally
-            {
-                IsFixing = false;
-            }
+            await ExecuteFixAsync(item.FixAction, item.FixPayload, item.FixLabel);
         }
 
-        private async Task RunRestoreBeijingTzAsync()
+        private Task RunRestoreBeijingTzAsync() =>
+            ExecuteFixAsync(FixActionType.RestoreBeijingTimezone, null, "恢复北京时间");
+
+        internal async Task ExecuteFixAsync(FixActionType action, string? payload, string label)
         {
+            if (IsBusy) return;
             IsFixing = true;
+            FixOutcome outcome;
             try
             {
-                ToastMessage = "正在恢复系统时区为北京时间 (China Standard Time)...";
-                var outcome = await FixExecutor.ExecuteAsync(FixActionType.RestoreBeijingTimezone);
-                ToastMessage = outcome.Message;
-                if (outcome.ShouldRecheck)
-                {
-                    IsFixing = false;
-                    await RunQuickAsync();
-                }
+                ToastMessage = $"正在执行：{label}...";
+                outcome = await _executeFix(action, payload);
+                if (outcome.ShouldRecheck) _hasCompletedQuickCheck = false;
             }
             finally
             {
                 IsFixing = false;
             }
+
+            if (outcome.ShouldRecheck) await RunQuickAsync();
+            ToastMessage = outcome.Message;
         }
 
         private void RefreshSummaryBanner(EnvContext? ctx, TimeSpan? elapsed)
         {
             var all = _itemMap.Values.ToList();
             var fails = all.Count(x => x.Status == CheckStatus.Fail);
-            var warns = all.Count(x => x.Status == CheckStatus.Warn);
+            _unresolvedRedLines = all.Count(x => CheckItemResult.IsUnresolved(x.Category, x.Status));
+            var warns = all.Count(x => x.Status == CheckStatus.Warn
+                || (x.Category != CheckCategory.RedLine && x.Status == CheckStatus.Unknown));
             _lastFailCount = fails;
             _lastWarnCount = warns;
             NotifyLaunchStateChanged();
@@ -332,16 +355,23 @@ namespace ClaudeEnvGuard.ViewModels
                 BannerSubTitle = $"同时存在 {warns} 项次要提示 · 点击高风险项右侧按钮可一键修复或展开查看详情";
                 BannerAccent = Freeze("#EF4444");
             }
+            else if (_unresolvedRedLines > 0)
+            {
+                BannerTitle = $"有 {_unresolvedRedLines} 项关键检测未确认，已锁定启动";
+                BannerSubTitle = "请查看未确认的检查项，并重新执行相应检测";
+                BannerAccent = Freeze("#F59E0B");
+            }
             else if (warns > 0)
             {
-                BannerTitle = $"无红线泄露，有 {warns} 项可优化提示";
-                BannerSubTitle = "核心防泄露已通过；可按需点击右侧按钮修复提示项，或直接开始 Claude 任务";
+                BannerTitle = $"未发现阻断项，有 {warns} 项提示或未确认结果";
+                BannerSubTitle = "请查看检测详情，未执行的可选项目不计入通过项";
                 BannerAccent = Freeze("#F59E0B");
             }
             else
             {
-                BannerTitle = "全部通过，当前环境干净安全，可以放心使用 Claude";
-                BannerSubTitle = "IP 归属、DNS、IPv6、时区与多端出口均已达标";
+                BannerTitle = "本轮检测未发现阻断项";
+                BannerSubTitle = _itemMap["deep_webrtc"].Status == CheckStatus.Info
+                    ? "尚未执行浏览器深度检测，可按需运行" : "请查看各项实测数据和判定依据";
                 BannerAccent = Freeze("#10B981");
             }
 

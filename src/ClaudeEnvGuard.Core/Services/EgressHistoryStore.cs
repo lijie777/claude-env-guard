@@ -43,19 +43,20 @@ namespace ClaudeEnvGuard.Core.Services
             }
         }
 
-        public void SaveLast(EgressSnapshot snapshot)
+        public bool SaveLast(EgressSnapshot snapshot)
         {
-            if (snapshot == null || string.IsNullOrWhiteSpace(snapshot.ExitIp)) return;
+            if (snapshot == null || string.IsNullOrWhiteSpace(snapshot.ExitIp)) return false;
             try
             {
                 var dir = Path.GetDirectoryName(_filePath);
                 if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
                 var json = JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true });
                 File.WriteAllText(_filePath, json);
+                return true;
             }
             catch
             {
-                // Best-effort persistence; never break environment check flow
+                return false;
             }
         }
     }
