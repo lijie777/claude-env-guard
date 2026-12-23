@@ -260,6 +260,23 @@ namespace ClaudeEnvGuard.Core.Parsers
             return null;
         }
 
+        public static (string EffectiveMode, string Source, bool BlockedByHklm) ResolveEffectiveChromeDoh(
+            string? hklmMode,
+            string? hkcuMode,
+            string? localStateMode)
+        {
+            if (!string.IsNullOrWhiteSpace(hklmMode))
+            {
+                var mode = hklmMode.Trim().ToLowerInvariant();
+                return (mode, "HKLM 策略", !string.Equals(mode, "off", StringComparison.Ordinal));
+            }
+            if (!string.IsNullOrWhiteSpace(hkcuMode))
+                return (hkcuMode.Trim().ToLowerInvariant(), "HKCU 策略", false);
+            if (!string.IsNullOrWhiteSpace(localStateMode))
+                return (localStateMode.Trim().ToLowerInvariant(), "Local State", false);
+            return ("automatic", "默认", false);
+        }
+
         public static ChromeConfigSummary ParseChromeConfigs(string? localStateJson, string? prefsJson)
         {
             if (string.IsNullOrWhiteSpace(localStateJson) && string.IsNullOrWhiteSpace(prefsJson))
@@ -596,9 +613,16 @@ namespace ClaudeEnvGuard.Core.Parsers
                 return new ClashConfigAuditSummary { Found = false };
 
             bool? globalIpv6 = null, dnsIpv6 = null, respectRules = null;
+            bool? snifferEnable = null, snifferParsePureIp = null;
             int globalIpv6Keys = 0, dnsIpv6Keys = 0;
             bool hasAutoSelectDns = false, hasDomesticNs = false;
             bool hasClaudeUsGroup = false, hasClaudeUsRules = false, hasClaudeUsDnsPolicy = false;
+            bool hasAnthropicIpCidr = false, hasClaudeProcessRule = false, hasClaudeProcessRegex = false;
+            bool hasChatGptRules = false, hasCodexProcessRule = false;
+            bool hasAuxRuleClaudeMcp = false, hasAuxRuleOaiStatsig = false, hasAuxRuleOpenAiMerge = false;
+            bool hasAuxDnsClaudeMcp = false, hasAuxDnsOaiStatsig = false, hasAuxDnsOpenAiMerge = false;
+            int ruleIndex = 0;
+            int firstLoopbackDirectIdx = -1, firstPrivateDirectIdx = -1, firstClaudeUsProcessIdx = -1;
             var claudeUsNodes = new List<string>();
             var claudeUsPolluted = new List<string>();
 
@@ -671,12 +695,30 @@ namespace ClaudeEnvGuard.Core.Parsers
                     }
                     else if (dnsSub == "nameserver-policy")
                     {
-                        if ((trimmed.Contains("claude.ai", StringComparison.OrdinalIgnoreCase)
-                             || trimmed.Contains("anthropic.com", StringComparison.OrdinalIgnoreCase))
-                            && trimmed.Contains("#Claude-US", StringComparison.OrdinalIgnoreCase))
+                        if (trimmed.Contains("#Claude-US", StringComparison.OrdinalIgnoreCase))
                         {
-                            hasClaudeUsDnsPolicy = true;
+                            if (trimmed.Contains("claude.ai", StringComparison.OrdinalIgnoreCase)
+                                || trimmed.Contains("anthropic.com", StringComparison.OrdinalIgnoreCase))
+                                hasClaudeUsDnsPolicy = true;
+                            if (trimmed.Contains("claudemcpcontent.com", StringComparison.OrdinalIgnoreCase))
+                                hasAuxDnsClaudeMcp = true;
+                            if (trimmed.Contains("oaistatsig.com", StringComparison.OrdinalIgnoreCase))
+                                hasAuxDnsOaiStatsig = true;
+                            if (trimmed.Contains("openaimerge.com", StringComparison.OrdinalIgnoreCase))
+                                hasAuxDnsOpenAiMerge = true;
                         }
+                    }
+                }
+                else if (section == "sniffer")
+                {
+                    if (Regex.IsMatch(raw, @"^  [a-zA-Z0-9_-]+:"))
+                    {
+                        var kv = raw.Trim();
+                        var colon = kv.IndexOf(':');
+                        var key = kv.Substring(0, colon).Trim();
+                        var val = kv.Substring(colon + 1).Trim();
+                        if (key == "enable" && bool.TryParse(val, out var bSniff)) snifferEnable = bSniff;
+                        else if (key == "parse-pure-ip" && bool.TryParse(val, out var bPureIp)) snifferParsePureIp = bPureIp;
                     }
                 }
                 else if (section == "proxy-groups")
@@ -713,14 +755,76 @@ namespace ClaudeEnvGuard.Core.Parsers
                 }
                 else if (section == "rules")
                 {
-                    if ((trimmed.Contains("claude.ai", StringComparison.OrdinalIgnoreCase)
-                         || trimmed.Contains("anthropic.com", StringComparison.OrdinalIgnoreCase))
-                        && trimmed.Contains(",Claude-US", StringComparison.OrdinalIgnoreCase))
+                    if (!trimmed.StartsWith("-", StringComparison.Ordinal)) continue;
+                    var ruleText = trimmed.Substring(1).Trim().Trim('\'', '"');
+                    if (ruleText.Length == 0) continue;
+
+                    if (firstLoopbackDirectIdx < 0
+                        && ruleText.Contains("127.0.0.0/8", StringComparison.OrdinalIgnoreCase)
+                        && ruleText.Contains(",DIRECT", StringComparison.OrdinalIgnoreCase))
                     {
-                        hasClaudeUsRules = true;
+                        firstLoopbackDirectIdx = ruleIndex;
                     }
+                    if (firstPrivateDirectIdx < 0
+                        && ruleText.Contains("192.168.0.0/16", StringComparison.OrdinalIgnoreCase)
+                        && ruleText.Contains(",DIRECT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        firstPrivateDirectIdx = ruleIndex;
+                    }
+
+                    if (ruleText.Contains(",Claude-US", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (ruleText.Contains("claude.ai", StringComparison.OrdinalIgnoreCase)
+                            || ruleText.Contains("anthropic.com", StringComparison.OrdinalIgnoreCase))
+                            hasClaudeUsRules = true;
+                        if (ruleText.Contains("claudemcpcontent.com", StringComparison.OrdinalIgnoreCase))
+                            hasAuxRuleClaudeMcp = true;
+                        if (ruleText.Contains("oaistatsig.com", StringComparison.OrdinalIgnoreCase))
+                            hasAuxRuleOaiStatsig = true;
+                        if (ruleText.Contains("openaimerge.com", StringComparison.OrdinalIgnoreCase)
+                            || ruleText.StartsWith("DOMAIN-KEYWORD,openai,", StringComparison.OrdinalIgnoreCase))
+                            hasAuxRuleOpenAiMerge = true;
+                        if (ruleText.Contains("chatgpt.com", StringComparison.OrdinalIgnoreCase)
+                            || ruleText.Contains("openai.com", StringComparison.OrdinalIgnoreCase))
+                            hasChatGptRules = true;
+                        if (ruleText.Contains("160.79.104.0/21", StringComparison.OrdinalIgnoreCase)
+                            || ruleText.Contains("160.79.104.0/23", StringComparison.OrdinalIgnoreCase))
+                            hasAnthropicIpCidr = true;
+
+                        var isProcRegex = ruleText.StartsWith("PROCESS-NAME-REGEX,", StringComparison.OrdinalIgnoreCase);
+                        var isProcExact = ruleText.StartsWith("PROCESS-NAME,", StringComparison.OrdinalIgnoreCase);
+                        if (isProcRegex || isProcExact)
+                        {
+                            if (firstClaudeUsProcessIdx < 0) firstClaudeUsProcessIdx = ruleIndex;
+                            if (ruleText.Contains("claude", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hasClaudeProcessRule = true;
+                                if (isProcRegex) hasClaudeProcessRegex = true;
+                            }
+                            if (ruleText.Contains("codex", StringComparison.OrdinalIgnoreCase)
+                                || ruleText.Contains("chatgpt", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hasCodexProcessRule = true;
+                            }
+                        }
+                    }
+
+                    ruleIndex++;
                 }
             }
+
+            var missingAuxRules = new List<string>();
+            if (!hasAuxRuleClaudeMcp) missingAuxRules.Add("claudemcpcontent.com");
+            if (!hasAuxRuleOaiStatsig) missingAuxRules.Add("oaistatsig.com");
+            if (!hasAuxRuleOpenAiMerge) missingAuxRules.Add("openaimerge.com");
+
+            var missingAuxDns = new List<string>();
+            if (!hasAuxDnsClaudeMcp) missingAuxDns.Add("claudemcpcontent.com");
+            if (!hasAuxDnsOaiStatsig) missingAuxDns.Add("oaistatsig.com");
+            if (!hasAuxDnsOpenAiMerge) missingAuxDns.Add("openaimerge.com");
+
+            var loopbackOk = firstClaudeUsProcessIdx < 0 || (firstLoopbackDirectIdx >= 0 && firstLoopbackDirectIdx < firstClaudeUsProcessIdx);
+            var privateOk = firstClaudeUsProcessIdx < 0 || (firstPrivateDirectIdx >= 0 && firstPrivateDirectIdx < firstClaudeUsProcessIdx);
 
             return new ClashConfigAuditSummary
             {
@@ -737,7 +841,18 @@ namespace ClaudeEnvGuard.Core.Parsers
                 ClaudeUsNodes = claudeUsNodes,
                 ClaudeUsPollutedNodes = claudeUsPolluted,
                 HasClaudeUsRules = hasClaudeUsRules,
-                HasClaudeUsDnsPolicy = hasClaudeUsDnsPolicy
+                HasClaudeUsDnsPolicy = hasClaudeUsDnsPolicy,
+                SnifferEnable = snifferEnable,
+                SnifferParsePureIp = snifferParsePureIp,
+                HasAnthropicIpCidr = hasAnthropicIpCidr,
+                HasClaudeProcessRule = hasClaudeProcessRule,
+                HasClaudeProcessRegex = hasClaudeProcessRegex,
+                LoopbackDirectBeforeProcessRule = loopbackOk,
+                PrivateDirectBeforeProcessRule = privateOk,
+                MissingAuxRuleDomains = missingAuxRules,
+                MissingAuxDnsDomains = missingAuxDns,
+                HasChatGptRules = hasChatGptRules,
+                HasCodexProcessRule = hasCodexProcessRule
             };
         }
 

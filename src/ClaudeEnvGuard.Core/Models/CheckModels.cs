@@ -31,6 +31,7 @@ namespace ClaudeEnvGuard.Core.Models
         RestoreBeijingTimezone,
         DisableIpv6,
         DisableSystemProxy,
+        DisableChromeDoh,
         OpenClashVergeGuide,
         OpenChromeSettings
     }
@@ -167,6 +168,17 @@ namespace ClaudeEnvGuard.Core.Models
         public List<string> ClaudeUsPollutedNodes { get; init; } = new();
         public bool HasClaudeUsRules { get; init; }
         public bool HasClaudeUsDnsPolicy { get; init; }
+        public bool? SnifferEnable { get; init; }
+        public bool? SnifferParsePureIp { get; init; }
+        public bool HasAnthropicIpCidr { get; init; }
+        public bool HasClaudeProcessRule { get; init; }
+        public bool HasClaudeProcessRegex { get; init; }
+        public bool LoopbackDirectBeforeProcessRule { get; init; } = true;
+        public bool PrivateDirectBeforeProcessRule { get; init; } = true;
+        public List<string> MissingAuxRuleDomains { get; init; } = new();
+        public List<string> MissingAuxDnsDomains { get; init; } = new();
+        public bool HasChatGptRules { get; init; }
+        public bool HasCodexProcessRule { get; init; }
     }
 
     public sealed class ProxyCheckData

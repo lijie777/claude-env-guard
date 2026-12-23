@@ -77,7 +77,7 @@
 | **红线防泄露** | **DNS 泄露与跨区脱节检测** | 并发向 `bash.ws` 发送 5 组随机域名探测并读取权威 DNS 记录 | 检出任意中国 DNS → `高风险`；0 中国 DNS 但 DNS 国家与出口 IP 国家不一致 → `提示`；0 中国 DNS 且全部同国 → `通过`，无记录或关键字段不足 → `未确认` |
 | **红线防泄露** | **IPv6 泄露检测** | 并行检查 Windows IPv6 绑定、默认路由、全局单播地址和 `api6.ipify.org`，结合本轮 Clash 配置 | 外部返回 IPv6 → `提示`。系统明确报告网络不可达或不支持地址族 → `通过`。遇到 EOF、超时等连接失败，仅在有活跃物理网卡且全部禁用 IPv6、无 IPv6 默认路由和全局单播地址、Clash 的 `ipv6` 与 `dns.ipv6` 均为 `false` 时按本机状态通过。证据不足、HTTP 错误或无效响应 → `未确认`。 |
 | **红线防泄露** | **TUN 虚拟网卡与 Clash 严格路由** | 检查活跃 TUN 网卡（`Meta/Mihomo/Clash/Wintun`）与 `clash-verge.yaml` 中的 `tun.strict-route` | TUN 活跃且 `strict-route: true` → `通过`；未开严格路由或未检测到 TUN → `提示` |
-| **红线防泄露** | **Clash DNS 与硬熔断配置深度审计** | 解析 `clash-verge.yaml` 校验 `dns.ipv6`、`respect-rules`、`nameserver` 防 `#自动选择`/国内 DNS 误配，以及 `Claude-US` 熔断组纯净度 | 配置合规且 `Claude-US` 仅含美国节点与 `REJECT` → `通过`；关键字段缺失、列表无法识别或已配置的组缺少节点或 REJECT → `未确认`（支持分行和单行列表，节点地区只按名称检查）；`Claude-US` 混入非美/`DIRECT` → `高风险` |
+| **红线防泄露** | **Clash DNS 与硬熔断配置深度审计** | 解析 `clash-verge.yaml` 校验 `dns.ipv6`、`respect-rules`、`nameserver`、`sniffer`（`enable` + `parse-pure-ip`），以及 `Claude-US` 熔断组纯净度、Anthropic IP 段（`160.79.104.0/21`）、`claude.exe`/`codex`/`ChatGPT` 主进程正则与内网直连顺序、附属域名（`claudemcpcontent.com`、`oaistatsig.com`、`openaimerge.com`）规则与 DNS 策略 | 全部合规且 `Claude-US` 仅含美国节点与 `REJECT` → `通过`；缺 `sniffer`/IP 段/主进程正则/附属域名或规则顺序有误伤风险 → `提示`；关键字段缺失、列表无法识别或组缺少节点/`REJECT` → `未确认`；`Claude-US` 混入非美/`DIRECT` → `高风险` |
 | **红线防泄露** | **Windows 多宿主 DNS 防并发策略** | 读取 `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | 值为 `1` → `通过`；未配置或为 `0` → `提示` |
 | **IP 与环境** | **IP 归属、类型与 Proxy 标记** | 查询 `ip-api.com` 获取国家/城市、ASN、`hosting`/`mobile`/`proxy` 标记（使用第三方检测出口） | `proxy=true` → `高风险`；`hosting=true` → `信息`（提示机房属性）；住宅/移动 → `通过` |
 | **IP 与环境** | **Scamalytics IP 欺诈分** | 请求 `https://scamalytics.com/ip/{ip}` 提取 `Fraud Score` | `<= 25` → `通过`；`26~60` → `提示`；`> 60` → `高风险`；限流/超时 → `信息` |
@@ -86,7 +86,7 @@
 | **IP 与环境** | **出口 IP 历史漂移监测（本机记录）** | 对比本机 `%LOCALAPPDATA%\ClaudeEnvGuard\ipify-history.json` 上次基准出口 IP/国家 | 未变 → `通过`；同国换 IP 或同 `/32` IPv6 池变动 → `信息`；24 小时内跨国漂移 → `提示` |
 | **IP 与环境** | **系统时区与节点一致性** | 对比本机当前 UTC 偏移（含夏令时）与节点 `offset` | 差值 `0` 小时 → `通过`；非 `0` → `提示`（显示相差小时数，支持一键同步） |
 | **IP 与环境** | **多端出口一致性** | 检查 `HKCU\...\Internet Settings\ProxyEnable` 与 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` | 均关闭/未设置 → `通过`；存在系统代理开关或代理环境变量 → `提示` |
-| **IP 与环境** | **Chrome 安全 DNS、语言、定位与代理配置** | 只读解析 Chrome `Local State`（`dns_over_https`）与 `Default\Preferences`（`intl.accept_languages`、`profile.content_settings.exceptions.geolocation`、`proxy`） | 无国内 DoH、无代理覆盖、首选语言为英文（如 `en-US`）且未对 `claude.ai`/`anthropic.com` 开启定位授权 → `通过`；任一项异常 → `提示` |
+| **IP 与环境** | **Chrome 安全 DNS、语言、定位与代理配置** | 按 `HKLM 策略 → HKCU 策略 → Local State` 优先级解析 `DnsOverHttpsMode`，并只读检查 `Default\Preferences`（`intl.accept_languages`、`geolocation`、`proxy`） | 安全 DNS 已关闭（`off`，防 DoH/ECH 绕过 Clash 分流）、无国内 DoH、无代理覆盖、首选语言为英文（如 `en-US`）且未对 `claude.ai`/`anthropic.com` 开启定位授权 → `通过`；任一项异常 → `提示` |
 | **IP 与环境** | **Claude Code CLI 配置洁净度** | 只读检查环境变量与 `~/.claude/settings.json` 中的 `ANTHROPIC_BASE_URL` 与代理设置（不提取密钥或 Token 字段） | 未发现第三方中转 `ANTHROPIC_BASE_URL` 或冲突代理 → `通过`；指向非 `api.anthropic.com` 或含冲突代理 → `提示` |
 | **本地兼容** | **公司内网域名兼容检查** | 对 `appsettings.json` 中的 `InternalHost` 做 4 秒超时 DNS 解析 | 解析到 RFC1918 私网 IP（`10.*`/`172.16-31.*`/`192.168.*`）→ `通过`；未配置则跳过 |
 
@@ -113,6 +113,7 @@
 | **同步节点时区** | 将出口 IP 的 IANA 时区映射为标准 Windows 时区并执行 `Set-TimeZone` + 刷新 .NET 时区缓存 | UAC 单次提权 | 严格校验目标时区位于 `TimeZoneInfo.GetSystemTimeZones()` 白名单；界面底部常驻 **「恢复北京时间」** 按钮 |
 | **关闭物理网卡 IPv6** | 弹窗二次确认后，仅对当前存在的活跃物理网卡执行 `Disable-NetAdapterBinding -ComponentID ms_tcpip6` | UAC 单次提权 | 执行前复核活跃物理网卡，执行后逐项读回绑定状态；在 Windows 网卡属性中重新勾选 IPv6 即可恢复 |
 | **关闭系统代理** | 将当前用户注册表 `ProxyEnable` 设为 `0` | 普通权限 | 保留原 `ProxyServer` 字符串不删除，随时可重开 |
+| **一键关闭安全 DNS**（Chrome DoH） | 写入 `HKCU\Software\Policies\Google\Chrome\DnsOverHttpsMode = off` | 普通权限 | 免 UAC 提权；若检测到被 `HKLM` 策略强制锁定则拒写并提示；删除该值即可恢复默认 |
 | **打开设置指引**（Clash 严格路由） | 自动唤醒 Clash Verge 窗口并在顶部提示栏展示勾选路径 | 普通权限 | 不改动运行中的配置文件，避免与 GUI 冲突或中断任务 |
 | **打开 Chrome 设置** | 按异常类型直达 Chrome 对应设置页（`security` / `content/location` / `languages`） | 普通权限 | 仅在本地 Chrome 打开对应设置页，不直接改写用户 Profile 文件 |
 
@@ -137,7 +138,7 @@
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# 运行单元测试（209 项断言）
+# 运行单元测试（221 项断言）
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # 直接启动 GUI
@@ -265,7 +266,7 @@ claude-env-guard/
 │       └── Views/
 │           └── MainWindow.xaml / MainWindow.xaml.cs      # 主窗口界面
 └── tests/
-    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（209 项离线单测 + 实机烟雾测）
+    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（221 项离线单测 + 实机烟雾测）
         └── Program.cs
 ```
 
@@ -273,9 +274,9 @@ claude-env-guard/
 
 ## 运行测试
 
-### 1. 离线单元测试（209 项断言，秒级完成）
+### 1. 离线单元测试（221 项断言，秒级完成）
 
-覆盖 Cloudflare Trace 解析、不支持地区判定、Anthropic API WAF 响应判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`proxycheck.io` 多源代理/VPN 与共享设备估算、第三方 GeoIP 差异与官方检测隔离、本机出口历史漂移与读写、多连接出口锁定与同 `/32` IPv6 池识别、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释/`strict-route` 与 `Claude-US` 硬熔断审计、Chrome DoH/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、`CheckItemViewModel.CanFix` 通知回归、配置加载与报告生成。另包含缺失数据、脱敏、启动门控和修复结果校验的回归测试。网卡测试在本机 Windows PowerShell 中使用模拟命令，无需提权，不修改真实网卡。
+覆盖 Cloudflare Trace 解析、不支持地区判定、Anthropic API WAF 响应判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`proxycheck.io` 多源代理/VPN 与共享设备估算、第三方 GeoIP 差异与官方检测隔离、本机出口历史漂移与读写、多连接出口锁定与同 `/32` IPv6 池识别、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释/`strict-route`、`sniffer`、Anthropic IP 段、主进程正则与内网直连顺序、附属域名与 `Claude-US` 硬熔断审计、Chrome `HKLM`/`HKCU` DoH 策略优先级/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、`CheckItemViewModel.CanFix` 通知回归、配置加载与报告生成。另包含缺失数据、脱敏、启动门控和修复结果校验的回归测试。网卡测试在本机 Windows PowerShell 中使用模拟命令，无需提权，不修改真实网卡。
 
 ```powershell
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
@@ -297,8 +298,8 @@ dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj -- -
 **Q2：为什么 `Scamalytics` 或 `proxycheck.io` 有时显示限流/限额已满？**
 `Scamalytics` 对短时间高频访问可能触发限流，`proxycheck.io` 免 Key 接口每 IP 每日限 100 次查询（共享出口节点容易被同 IP 其他用户提前用完额度）。这两项在受限时均会自动降级为参考信息（`INFO`），不会阻塞其他核心防泄露检测。
 
-**Q3：为什么不直接在 Chrome 里把安全 DNS 设为强制 Cloudflare（`secure` 模式）？**
-强制 Cloudflare DoH 虽然能防止 Chrome DNS 泄露，但会导致浏览器无法解析公司内网域名。通过 Clash Verge 的 `strict-route: true` 配合 `nameserver-policy`，才能同时做到 0 泄露和内网正常访问。
+**Q3：为什么不直接在 Chrome 里把安全 DNS 设为 `automatic` 或强制 Cloudflare（`secure` 模式）？**
+Chrome 开启内置安全 DNS 时，不仅可能导致无法解析公司内网域名，还会走 DoH 直连纯 IP 或触发 Cloudflare ECH（`cloudflare-ech.com`）隐藏真实 SNI，导致网页版 Claude/ChatGPT 绕过 Clash 域名分流掉进兜底组。推荐通过本工具「一键关闭安全 DNS」（`DnsOverHttpsMode = off`），再配合 Clash Verge 的 `strict-route: true`、`sniffer` 与 `nameserver-policy`（加密 DoH），即可兼顾 0 泄露、精准分流与内网访问。
 
 **Q4：修改系统时区后，为什么已经打开的 Chrome 标签页时间没变？**
 Chromium 会为已打开的渲染进程缓存启动时的系统时区。新建标签页或重启一次 Chrome 后，网页读取到的 `Intl` 时区即会同步更新。

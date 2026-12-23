@@ -425,8 +425,22 @@ function Disable-TestBinding { param($InputObject,$Confirm)
                     return await check.RunAsync(empty, ct);
                 }
                 const string prefix = "dns:\n  ipv6: false\n  respect-rules: true\n  nameserver: [https://1.1.1.1/dns-query]\n" +
-                    "  nameserver-policy:\n    +.claude.ai: https://1.1.1.1/dns-query#Claude-US\nproxy-groups:\n- name: Claude-US\n  proxies: ";
-                const string suffix = "\nrules:\n- DOMAIN-SUFFIX,claude.ai,Claude-US";
+                    "  nameserver-policy:\n" +
+                    "    +.claude.ai: https://1.1.1.1/dns-query#Claude-US\n" +
+                    "    +.claudemcpcontent.com: https://1.1.1.1/dns-query#Claude-US\n" +
+                    "    +.oaistatsig.com: https://1.1.1.1/dns-query#Claude-US\n" +
+                    "    +.openaimerge.com: https://1.1.1.1/dns-query#Claude-US\n" +
+                    "sniffer:\n  enable: true\n  parse-pure-ip: true\n" +
+                    "proxy-groups:\n- name: Claude-US\n  proxies: ";
+                const string suffix = "\nrules:\n" +
+                    "- IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n" +
+                    "- IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n" +
+                    "- DOMAIN-SUFFIX,claude.ai,Claude-US\n" +
+                    "- DOMAIN-SUFFIX,claudemcpcontent.com,Claude-US\n" +
+                    "- DOMAIN-SUFFIX,oaistatsig.com,Claude-US\n" +
+                    "- DOMAIN-SUFFIX,openaimerge.com,Claude-US\n" +
+                    "- IP-CIDR,160.79.104.0/21,Claude-US,no-resolve\n" +
+                    "- PROCESS-NAME-REGEX,(?i)^claude\\.exe($|\\.),Claude-US";
                 Assert((await Audit("")).Status != CheckStatus.Ok && (await Audit("mode: rule")).Status != CheckStatus.Ok,
                     "Missing Clash DNS evidence cannot pass");
                 Assert((await Audit(prefix + "[DIRECT, REJECT]" + suffix)).Status == CheckStatus.Fail,
@@ -441,6 +455,66 @@ function Disable-TestBinding { param($InputObject,$Confirm)
                 Assert((await Audit(unsafeDns + "[US, REJECT]" + suffix)).Status == CheckStatus.Warn,
                     "Inline DNS list inspects system entries");
                 Assert((await Audit(prefix + "[]" + suffix)).Status != CheckStatus.Ok, "Empty group cannot pass");
+
+                // New Clash hardening audit regressions: sniffer, Anthropic IP-CIDR, process regex/order, aux domains, Codex process
+                var noSniffer = prefix.Replace("sniffer:\n  enable: true\n  parse-pure-ip: true\n", "");
+                var noSnifferRes = await Audit(noSniffer + "[US, REJECT]" + suffix);
+                Assert(noSnifferRes.Status == CheckStatus.Warn && noSnifferRes.Summary.Contains("sniffer"),
+                    "Clash audit warns when sniffer or parse-pure-ip is missing");
+
+                var noIpCidr = suffix.Replace("- IP-CIDR,160.79.104.0/21,Claude-US,no-resolve\n", "");
+                var noIpCidrRes = await Audit(prefix + "[US, REJECT]" + noIpCidr);
+                Assert(noIpCidrRes.Status == CheckStatus.Warn && noIpCidrRes.Summary.Contains("160.79.104.0/21"),
+                    "Clash audit warns when Anthropic IP-CIDR is missing");
+
+                var exactProc = suffix.Replace("PROCESS-NAME-REGEX,(?i)^claude\\.exe($|\\.),Claude-US", "PROCESS-NAME,claude.exe,Claude-US");
+                var exactProcRes = await Audit(prefix + "[US, REJECT]" + exactProc);
+                Assert(exactProcRes.Status == CheckStatus.Warn && exactProcRes.Summary.Contains("正则"),
+                    "Clash audit warns when claude.exe process rule is not regex");
+
+                var badOrder = "\nrules:\n- PROCESS-NAME-REGEX,(?i)^claude\\.exe($|\\.),Claude-US\n- IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n- IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n- DOMAIN-SUFFIX,claude.ai,Claude-US\n- DOMAIN-SUFFIX,claudemcpcontent.com,Claude-US\n- DOMAIN-SUFFIX,oaistatsig.com,Claude-US\n- DOMAIN-SUFFIX,openaimerge.com,Claude-US\n- IP-CIDR,160.79.104.0/21,Claude-US,no-resolve";
+                var badOrderRes = await Audit(prefix + "[US, REJECT]" + badOrder);
+                Assert(badOrderRes.Status == CheckStatus.Warn && badOrderRes.Summary.Contains("127.0.0.0/8"),
+                    "Clash audit warns when loopback/private DIRECT comes after process rule");
+
+                var missingAux = suffix.Replace("- DOMAIN-SUFFIX,oaistatsig.com,Claude-US\n", "");
+                var missingAuxRes = await Audit(prefix + "[US, REJECT]" + missingAux);
+                Assert(missingAuxRes.Status == CheckStatus.Warn && missingAuxRes.Summary.Contains("oaistatsig.com"),
+                    "Clash audit warns when auxiliary AI domain rule is missing");
+
+                var gptNoCodex = suffix + "\n- DOMAIN-SUFFIX,chatgpt.com,Claude-US";
+                var gptNoCodexRes = await Audit(prefix + "[US, REJECT]" + gptNoCodex);
+                Assert(gptNoCodexRes.Status == CheckStatus.Warn && gptNoCodexRes.Summary.Contains("codex"),
+                    "Clash audit warns when ChatGPT rules lack codex/ChatGPT process rule");
+
+                var gptWithCodex = gptNoCodex + "\n- PROCESS-NAME-REGEX,(?i)^(codex|chatgpt)\\.exe($|\\.),Claude-US";
+                Assert((await Audit(prefix + "[US, REJECT]" + gptWithCodex)).Status == CheckStatus.Ok,
+                    "Clash audit passes complete Claude + ChatGPT hardened config");
+
+                // Chrome DoH policy priority & DisableChromeDoh fix regressions
+                var p1 = EnvParsers.ResolveEffectiveChromeDoh("secure", "off", "off");
+                Assert(p1.EffectiveMode == "secure" && p1.Source == "HKLM 策略" && p1.BlockedByHklm,
+                    "HKLM DnsOverHttpsMode overrides HKCU and flags BlockedByHklm");
+                var p2 = EnvParsers.ResolveEffectiveChromeDoh(null, "off", "automatic");
+                Assert(p2.EffectiveMode == "off" && p2.Source == "HKCU 策略" && !p2.BlockedByHklm,
+                    "HKCU DnsOverHttpsMode=off overrides Local State automatic");
+
+                const string enPrefs = "{\"intl\":{\"accept_languages\":\"en-US,zh-CN\"}}";
+                var chromeOff = await new ChromeConfigCheck(() => (null, "off", null), () => ("{}", enPrefs))
+                    .RunAsync(empty, ct);
+                Assert(chromeOff.Status == CheckStatus.Ok && chromeOff.Summary.Contains("HKCU 策略"),
+                    "ChromeConfigCheck passes when HKCU DnsOverHttpsMode is off");
+
+                var chromeAuto = await new ChromeConfigCheck(() => (null, "automatic", null), () => ("{}", enPrefs))
+                    .RunAsync(empty, ct);
+                Assert(chromeAuto.Status == CheckStatus.Warn && chromeAuto.FixAction == FixActionType.DisableChromeDoh,
+                    "ChromeConfigCheck warns on automatic DoH and offers DisableChromeDoh");
+
+                var chromeHklmLocked = await new ChromeConfigCheck(() => ("automatic", "off", null), () => ("{}", enPrefs))
+                    .RunAsync(empty, ct);
+                Assert(chromeHklmLocked.Status == CheckStatus.Warn && chromeHklmLocked.FixAction != FixActionType.DisableChromeDoh
+                    && chromeHklmLocked.Summary.Contains("HKLM"),
+                    "ChromeConfigCheck does not offer HKCU fix when blocked by HKLM policy");
             }
             finally
             {

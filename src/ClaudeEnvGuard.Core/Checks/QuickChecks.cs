@@ -882,21 +882,31 @@ namespace ClaudeEnvGuard.Core.Checks
 
     public sealed class ChromeConfigCheck : IEnvCheck
     {
+        private readonly Func<(string? HklmMode, string? HkcuMode, string? PolicyTemplates)> _readPolicy;
+        private readonly Func<(string? LocalState, string? Prefs)> _readFiles;
+
+        public ChromeConfigCheck() : this(ReadRegistryChromeDohPolicies, ReadDefaultChromeFiles) { }
+
+        internal ChromeConfigCheck(
+            Func<(string? HklmMode, string? HkcuMode, string? PolicyTemplates)> readPolicy,
+            Func<(string? LocalState, string? Prefs)> readFiles)
+        {
+            _readPolicy = readPolicy;
+            _readFiles = readFiles;
+        }
+
         public string Id => "chrome_config";
         public string Title => "Chrome 安全 DNS、语言、定位与代理配置";
         public CheckCategory Category => CheckCategory.IpAndEnv;
 
         public Task<CheckItemResult> RunAsync(EnvContext context, CancellationToken cancellationToken)
         {
-            var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            var localStatePath = Path.Combine(localApp, "Google", "Chrome", "User Data", "Local State");
-            var prefsPath = Path.Combine(localApp, "Google", "Chrome", "User Data", "Default", "Preferences");
-
-            string? ls = File.Exists(localStatePath) ? SafeReadText(localStatePath) : null;
-            string? pf = File.Exists(prefsPath) ? SafeReadText(prefsPath) : null;
+            var (hklmMode, hkcuMode, policyTemplates) = _readPolicy();
+            var (ls, pf) = _readFiles();
 
             var summary = EnvParsers.ParseChromeConfigs(ls, pf);
-            if (!summary.Found)
+            var hasPolicy = !string.IsNullOrWhiteSpace(hklmMode) || !string.IsNullOrWhiteSpace(hkcuMode);
+            if (!summary.Found && !hasPolicy)
             {
                 return Task.FromResult(new CheckItemResult
                 {
@@ -905,20 +915,29 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = CheckStatus.Info,
                     Summary = "未检测到 Chrome 默认配置目录（跳过）",
-                    Detail = EnvParsers.FormatEvidence("Chrome Local State / Default Preferences", "未取得可读配置", "跳过浏览器设置检查。")
+                    Detail = EnvParsers.FormatEvidence("Chrome Local State / Default Preferences / Windows 策略", "未取得可读配置", "跳过浏览器设置检查。")
                 });
             }
 
-            var isDomDoh = EnvParsers.IsDomesticDohTemplate(summary.DohTemplates);
+            var (effectiveDohMode, dohSource, blockedByHklm) = EnvParsers.ResolveEffectiveChromeDoh(hklmMode, hkcuMode, summary.DohMode);
+            var effectiveTemplates = !string.IsNullOrWhiteSpace(policyTemplates) ? policyTemplates : summary.DohTemplates;
+            var dohNotOff = !string.Equals(effectiveDohMode, "off", StringComparison.OrdinalIgnoreCase);
+            var isDomDoh = EnvParsers.IsDomesticDohTemplate(effectiveTemplates);
             var hasProxy = !string.IsNullOrWhiteSpace(summary.ProxyMode) && !string.Equals(summary.ProxyMode, "system", StringComparison.OrdinalIgnoreCase);
-            var isEnPrimary = EnvParsers.IsEnglishPrimaryLanguage(summary.AcceptLanguages);
+            var isEnPrimary = !summary.Found || EnvParsers.IsEnglishPrimaryLanguage(summary.AcceptLanguages);
 
             var warnings = new List<string>();
             if (isDomDoh) warnings.Add("检测到国内 DoH 模板（可能泄露 DNS）");
+            if (dohNotOff)
+            {
+                warnings.Add(blockedByHklm
+                    ? $"Chrome 安全 DNS 被 HKLM 策略锁定为 {effectiveDohMode}（需管理员修改，可能经 DoH/ECH 绕过 Clash 分流）"
+                    : $"Chrome 安全 DNS 未关闭（当前 {effectiveDohMode}，来源：{dohSource}，可能经 DoH/ECH 绕过 Clash 分流）");
+            }
             if (hasProxy) warnings.Add($"检测到浏览器代理覆盖 ({summary.ProxyMode})");
             if (summary.ClaudeGeolocationAllowed) warnings.Add("已对 claude.ai / anthropic.com 开启地理位置定位授权（建议关闭）");
             if (summary.GlobalGeolocationAllowed) warnings.Add("Chrome 全局默认允许网站获取地理位置（建议改为询问/禁止）");
-            if (!isEnPrimary) warnings.Add($"首选语言为 {summary.PrimaryLanguage ?? "未设置"}（建议将 en-US 移至第一位）");
+            if (summary.Found && !isEnPrimary) warnings.Add($"首选语言为 {summary.PrimaryLanguage ?? "未设置"}（建议将 en-US 移至第一位）");
 
             var geoStatus = summary.ClaudeGeolocationAllowed
                 ? "已误授权 claude.ai/anthropic.com（请到 chrome://settings/content/location 移除）"
@@ -926,16 +945,34 @@ namespace ClaudeEnvGuard.Core.Checks
                     ? "全局默认允许定位（请到 chrome://settings/content/location 关闭）"
                     : "未对 claude.ai 授权定位（安全）";
 
-            const string chromeSource = "Chrome Local State / Default Preferences";
-            var chromeObs = $"DoH 模式={summary.DohMode ?? "automatic(默认)"} · DoH 模板={(string.IsNullOrWhiteSpace(summary.DohTemplates) ? "未自定义" : "已配置")} · Accept-Language={summary.AcceptLanguages ?? "(默认)"}（首选={summary.PrimaryLanguage ?? "无"}） · 地理位置={geoStatus} · 代理模式={summary.ProxyMode ?? "(无覆盖)"}";
+            const string chromeSource = "Chrome 注册表策略 (HKLM/HKCU DnsOverHttpsMode) + Local State / Default Preferences";
+            var chromeObs = $"DoH 模式={effectiveDohMode}（来源：{dohSource}） · DoH 模板={(string.IsNullOrWhiteSpace(effectiveTemplates) ? "未自定义" : "已配置")} · Accept-Language={summary.AcceptLanguages ?? "(默认)"}（首选={summary.PrimaryLanguage ?? "无"}） · 地理位置={geoStatus} · 代理模式={summary.ProxyMode ?? "(无覆盖)"}";
 
             if (warnings.Count > 0)
             {
-                var settingsUrl = isDomDoh
-                    ? "chrome://settings/security"
-                    : (summary.ClaudeGeolocationAllowed || summary.GlobalGeolocationAllowed)
-                        ? "chrome://settings/content/location"
-                        : "chrome://settings/languages";
+                FixActionType fixAction;
+                string fixLabel;
+                string? fixPayload = null;
+                string actionNote;
+
+                if (dohNotOff && !blockedByHklm)
+                {
+                    fixAction = FixActionType.DisableChromeDoh;
+                    fixLabel = "一键关闭安全 DNS";
+                    actionNote = "点击右侧按钮可直接写入 HKCU 策略 DnsOverHttpsMode = off（免管理员权限），再到 chrome://policy 刷新策略或重启浏览器即可。";
+                }
+                else
+                {
+                    var settingsUrl = (isDomDoh || dohNotOff)
+                        ? "chrome://settings/security"
+                        : (summary.ClaudeGeolocationAllowed || summary.GlobalGeolocationAllowed)
+                            ? "chrome://settings/content/location"
+                            : "chrome://settings/languages";
+                    fixAction = FixActionType.OpenChromeSettings;
+                    fixLabel = "打开 Chrome 设置";
+                    fixPayload = settingsUrl;
+                    actionNote = $"点击右侧按钮可直达 {settingsUrl} 修改。";
+                }
 
                 return Task.FromResult(new CheckItemResult
                 {
@@ -947,10 +984,10 @@ namespace ClaudeEnvGuard.Core.Checks
                     Detail = EnvParsers.FormatEvidence(
                         chromeSource,
                         chromeObs,
-                        $"规则：存在国内 DoH、非系统代理覆盖、误开定位授权或首选语言非英文时标为提示（命中：{string.Join("；", warnings)}）。点击右侧按钮可直达 {settingsUrl} 修改。"),
-                    FixAction = FixActionType.OpenChromeSettings,
-                    FixLabel = "打开 Chrome 设置",
-                    FixPayload = settingsUrl
+                        $"规则：存在未关闭的安全 DNS、国内 DoH、非系统代理覆盖、误开定位授权或首选语言非英文时标为提示（命中：{string.Join("；", warnings)}）。{actionNote}"),
+                    FixAction = fixAction,
+                    FixLabel = fixLabel,
+                    FixPayload = fixPayload
                 });
             }
 
@@ -960,12 +997,46 @@ namespace ClaudeEnvGuard.Core.Checks
                 Title = Title,
                 Category = Category,
                 Status = CheckStatus.Ok,
-                Summary = $"无国内 DoH/代理冲突 · 首选语言 {summary.PrimaryLanguage} · 未对 claude.ai 授权定位",
+                Summary = $"安全 DNS 已关闭 ({dohSource}) · 首选语言 {summary.PrimaryLanguage ?? "未读取"} · 未对 claude.ai 授权定位",
                 Detail = EnvParsers.FormatEvidence(
                     chromeSource,
                     chromeObs,
-                    "规则：未发现国内 DoH 模板、无额外代理覆盖、首选语言为英文（en-*）且未向 claude.ai/anthropic.com 授权地理位置，判定通过。")
+                    "规则：Chrome 安全 DNS 已关闭（杜绝 DoH/ECH 绕过 Clash 分流）、无额外代理覆盖、首选语言为英文（en-*）且未向 claude.ai/anthropic.com 授权地理位置，判定通过。")
             });
+        }
+
+        private static (string? HklmMode, string? HkcuMode, string? PolicyTemplates) ReadRegistryChromeDohPolicies()
+        {
+            string? hklmMode = null, hkcuMode = null, templates = null;
+            try
+            {
+                using var lm = Registry.LocalMachine.OpenSubKey(@"Software\Policies\Google\Chrome");
+                hklmMode = lm?.GetValue("DnsOverHttpsMode") as string;
+                templates = lm?.GetValue("DnsOverHttpsTemplates") as string;
+            }
+            catch { }
+
+            try
+            {
+                using var cu = Registry.CurrentUser.OpenSubKey(@"Software\Policies\Google\Chrome");
+                hkcuMode = cu?.GetValue("DnsOverHttpsMode") as string;
+                if (string.IsNullOrWhiteSpace(templates))
+                    templates = cu?.GetValue("DnsOverHttpsTemplates") as string;
+            }
+            catch { }
+
+            return (hklmMode, hkcuMode, templates);
+        }
+
+        private static (string? LocalState, string? Prefs) ReadDefaultChromeFiles()
+        {
+            var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var localStatePath = Path.Combine(localApp, "Google", "Chrome", "User Data", "Local State");
+            var prefsPath = Path.Combine(localApp, "Google", "Chrome", "User Data", "Default", "Preferences");
+
+            string? ls = File.Exists(localStatePath) ? SafeReadText(localStatePath) : null;
+            string? pf = File.Exists(prefsPath) ? SafeReadText(prefsPath) : null;
+            return (ls, pf);
         }
 
         private static string? SafeReadText(string path)
@@ -1339,6 +1410,8 @@ namespace ClaudeEnvGuard.Core.Checks
             if (audit.RespectRules == false) warns.Add("dns.respect-rules 为 false（DNS 可能不按分流走代理）");
             if (audit.HasAutoSelectDnsBinding) warns.Add("nameserver 绑定了 #自动选择/#故障转移（易跨区脱节）");
             if (audit.HasDomesticDefaultNameserver) warns.Add("主 nameserver 混入了国内 DNS 或 system");
+            if (audit.SnifferEnable != true || audit.SnifferParsePureIp != true)
+                warns.Add("未开启 sniffer 或 parse-pure-ip（纯 IP 连接可能绕过域名规则）");
 
             if (audit.HasClaudeUsGroup)
             {
@@ -1354,17 +1427,34 @@ namespace ClaudeEnvGuard.Core.Checks
                     warns.Add("已建 Claude-US 组但缺少 claude.ai/anthropic.com 分流规则");
                 if (!audit.HasClaudeUsDnsPolicy)
                     warns.Add("Claude-US 缺少 nameserver-policy 独立 DNS 锁定");
+                if (!audit.HasAnthropicIpCidr)
+                    warns.Add("缺少 Anthropic 官方 IP 段规则 (160.79.104.0/21)");
+                if (!audit.HasClaudeProcessRule)
+                    warns.Add("缺少 claude.exe 主进程分流规则（遥测可能漏出）");
+                else if (!audit.HasClaudeProcessRegex)
+                    warns.Add("claude.exe 进程规则未使用正则（热更新 .old 进程可能漏网）");
+                if (audit.HasClaudeProcessRule && (!audit.LoopbackDirectBeforeProcessRule || !audit.PrivateDirectBeforeProcessRule))
+                    warns.Add("进程规则前缺少 127.0.0.0/8 或私网 DIRECT 规则（可能误伤本地/内网）");
+                if (audit.MissingAuxRuleDomains.Count > 0)
+                    warns.Add($"缺少附属域名分流规则: {string.Join(", ", audit.MissingAuxRuleDomains)}");
+                if (audit.MissingAuxDnsDomains.Count > 0)
+                    warns.Add($"缺少附属域名 #Claude-US DNS 策略: {string.Join(", ", audit.MissingAuxDnsDomains)}");
+                if (audit.HasChatGptRules && !audit.HasCodexProcessRule)
+                    warns.Add("已分流 ChatGPT/OpenAI 但缺少 codex/ChatGPT 主进程规则");
             }
 
             const string source = "Clash 配置文件（静态审计）";
             var nodes = audit.HasClaudeUsGroup ? $"识别到 {audit.ClaudeUsNodes.Count} 项" : "未识别到该组";
             var observed = $"dns.ipv6={audit.DnsIpv6?.ToString() ?? "未设"} · respect-rules={audit.RespectRules?.ToString() ?? "未设"}"
+                + $" · sniffer={audit.SnifferEnable?.ToString() ?? "未设"}/pure-ip={audit.SnifferParsePureIp?.ToString() ?? "未设"}"
                 + $" · 已识别 nameserver={audit.HasNameserver} · 自动选择={audit.HasAutoSelectDnsBinding} · 国内 DNS={audit.HasDomesticDefaultNameserver}"
-                + $" · Claude-US={nodes} · 分流规则={audit.HasClaudeUsRules} · DNS 策略={audit.HasClaudeUsDnsPolicy}";
+                + $" · Claude-US={nodes} · 分流规则={audit.HasClaudeUsRules} · DNS 策略={audit.HasClaudeUsDnsPolicy}"
+                + $" · Anthropic IP段={audit.HasAnthropicIpCidr} · claude进程={audit.HasClaudeProcessRule}(正则={audit.HasClaudeProcessRegex})"
+                + $" · 附属缺口(规则={audit.MissingAuxRuleDomains.Count},DNS={audit.MissingAuxDnsDomains.Count})";
             var status = fails.Count > 0 ? CheckStatus.Fail : incomplete ? CheckStatus.Unknown :
                 warns.Count > 0 ? CheckStatus.Warn : CheckStatus.Ok;
             var summary = status == CheckStatus.Ok
-                ? (audit.HasClaudeUsGroup ? "DNS 及 Claude-US 节点名称、REJECT 和关联规则检查通过" : "已检查的 DNS 配置符合要求")
+                ? (audit.HasClaudeUsGroup ? "DNS、sniffer、Claude-US 硬熔断及附属域名/主进程审计全部通过" : "已检查的 DNS 与 sniffer 配置符合要求")
                 : string.Join(" · ", fails.Concat(warns));
             return Task.FromResult(new CheckItemResult
             {

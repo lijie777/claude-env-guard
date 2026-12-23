@@ -77,7 +77,7 @@ The reference IP comes from `api.ipify.org`, with `api64.ipify.org` as fallback.
 | **Red-Line** | **DNS Leak & Region Consistency** | 5 concurrent random subdomain probes against `bash.ws` (with empty-result re-poll) | Any `CN` resolver → `FAIL`; 0 `CN` but resolver country differs from egress country → `WARN`; all match → `OK`, missing DNS evidence → `UNKNOWN` |
 | **Red-Line** | **IPv6 Leak Detection** | Check Windows bindings, default routes and global unicast addresses alongside `api6.ipify.org` and the current Clash configuration. | IPv6 response → `WARN`. Explicit network unreachable or unsupported address family → `OK`. On connection failure (including EOF or timeout), local checks pass only with at least one active physical adapter, all such adapters unbound from IPv6, no IPv6 default route or global unicast address, and both `ipv6` and `dns.ipv6` explicitly false in Clash. Insufficient evidence, HTTP errors or malformed responses → `UNKNOWN`. |
 | **Red-Line** | **TUN Adapter & Clash Strict Route** | Inspects active TUN adapters (`Meta/Mihomo/Clash/Wintun`) and `tun.strict-route` in `clash-verge.yaml` | Active TUN + `strict-route: true` → `OK`; missing TUN or `strict-route: false` → `WARN` |
-| **Red-Line** | **Clash DNS & Kill-Switch Config Audit** | Audits `clash-verge.yaml` for `dns.ipv6`, `respect-rules`, `#auto-select`/domestic `nameserver`, and `Claude-US` group purity | Clean DNS & pure US+`REJECT` `Claude-US` → `OK`; missing key fields, unsupported lists or a configured group missing nodes or REJECT → `UNKNOWN` (block and inline lists supported, static name checks only); non-US/`DIRECT` inside `Claude-US` → `FAIL` |
+| **Red-Line** | **Clash DNS & Kill-Switch Config Audit** | Audits `clash-verge.yaml` for `dns.ipv6`, `respect-rules`, `nameserver`, `sniffer` (`enable` + `parse-pure-ip`), `Claude-US` group purity, Anthropic IP CIDR (`160.79.104.0/21`), `claude.exe`/`codex`/`ChatGPT` process regex & loopback/LAN ordering, and auxiliary domains (`claudemcpcontent.com`, `oaistatsig.com`, `openaimerge.com`) | Clean DNS, sniffer, pure US+`REJECT` `Claude-US`, and complete anti-leak rules → `OK`; missing `sniffer`/IP CIDR/process regex/auxiliary domains or rule ordering issues → `WARN`; missing key fields or unsupported lists → `UNKNOWN`; non-US/`DIRECT` inside `Claude-US` → `FAIL` |
 | **Red-Line** | **Windows Smart Multi-Homed DNS** | Reads `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | Value `1` → `OK`; unset or `0` → `WARN` |
 | **IP & Env** | **IP Geolocation, ASN Type & Proxy Flag** | Queries `ip-api.com` for the third-party egress IP for country/city, ASN, `hosting`, `mobile`, `proxy` | `proxy=true` → `FAIL`; `hosting=true` → `INFO`; residential/mobile → `OK` |
 | **IP & Env** | **Scamalytics Fraud Score** | Extracts `Fraud Score` from `https://scamalytics.com/ip/{ip}` | `<= 25` → `OK`; `26–60` → `WARN`; `> 60` → `FAIL`; rate-limited → `INFO` |
@@ -86,7 +86,7 @@ The reference IP comes from `api.ipify.org`, with `api64.ipify.org` as fallback.
 | **IP & Env** | **Local Egress IP Drift History** | Compares current egress against `%LOCALAPPDATA%\ClaudeEnvGuard\ipify-history.json` baseline | Unchanged → `OK`; same-country or same-`/32` IPv6 pool rotation → `INFO`; cross-country drift within 24h → `WARN` |
 | **IP & Env** | **System vs. Node Timezone Alignment** | Compares local UTC offset (DST-aware) against egress node `offset` | `0h` delta → `OK`; mismatch → `WARN` (with one-click sync) |
 | **IP & Env** | **Multi-Client Egress Consistency** | Checks `HKCU\...\Internet Settings\ProxyEnable` and `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` | All disabled/unset → `OK`; active system proxy or proxy env vars → `WARN` |
-| **IP & Env** | **Chrome DoH, Language, Location & Proxy** | Read-only parse of Chrome `Local State` & `Default\Preferences` | No domestic DoH, no conflicting proxy, English primary language (`en-*`), and no `claude.ai`/`anthropic.com` geolocation allow → `OK`; otherwise → `WARN` |
+| **IP & Env** | **Chrome DoH, Language, Location & Proxy** | Resolves `DnsOverHttpsMode` in `HKLM → HKCU → Local State` priority order and parses Chrome `Default\Preferences` | Safe DNS disabled (`off`, preventing DoH/ECH bypass of Clash routing), no domestic DoH, no conflicting proxy, English primary language (`en-*`), and no `claude.ai`/`anthropic.com` geolocation allow → `OK`; otherwise → `WARN` |
 | **IP & Env** | **Claude Code CLI Config Cleanliness** | Read-only check of `ANTHROPIC_BASE_URL` & proxy entries in env and `~/.claude/settings.json` (does not extract API key or token fields) | Official or unset base URL & no conflicting proxies → `OK`; non-official relay URL or proxy override → `WARN` |
 | **Compat** | **Internal Corporate Host Check** | 4s-timeout DNS lookup for optional `InternalHost` in `appsettings.json` | Resolves to RFC1918 private IP → `OK`; empty setting → skipped (`INFO`) |
 
@@ -113,6 +113,7 @@ ClaudeEnvGuard **never** modifies your proxy subscription URLs, node credentials
 | **Sync Node Timezone** | Maps IANA timezone to Windows ID, runs `Set-TimeZone`, clears .NET timezone cache | Single UAC | Whitelisted against `TimeZoneInfo.GetSystemTimeZones()`; footer provides one-click restore to Beijing time |
 | **Disable Physical NIC IPv6** | Prompts confirmation, then disables `ms_tcpip6` on active physical adapters only | Single UAC | Recheck active physical adapters and verify each binding after the change; re-enable in adapter properties anytime |
 | **Disable System Proxy** | Sets `HKCU\...\Internet Settings\ProxyEnable = 0` | Standard | Preserves `ProxyServer` value for easy re-enabling |
+| **Disable Chrome Safe DNS** | Sets `HKCU\Software\Policies\Google\Chrome\DnsOverHttpsMode = off` | Standard | No UAC needed; refuses and warns if overridden by `HKLM` machine policy; delete the value to restore default |
 | **Clash Strict-Route Guide** | Brings Clash Verge to front and shows exact UI navigation path | Standard | Avoids GUI/config overwrite conflicts |
 | **Open Chrome Settings** | Opens the exact Chrome settings page (`security` / `content/location` / `languages`) matching the detected warning | Standard | Launches local Chrome settings only; never mutates user profile files directly |
 
@@ -137,7 +138,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# Run unit tests (209 offline assertions)
+# Run unit tests (221 offline assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Launch WPF GUI
@@ -240,7 +241,7 @@ claude-env-guard/
 │       ├── Styles/Theme.xaml                             # Slate Dark UI theme
 │       ├── ViewModels/                                   # Commands, item & main ViewModels
 │       └── Views/                                        # MainWindow.xaml / .cs
-└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (209 unit + live E2E)
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (221 unit + live E2E)
 ```
 
 ---
@@ -248,7 +249,7 @@ claude-env-guard/
 ## Running Tests
 
 ```powershell
-# Offline unit tests (209 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
+# Offline unit tests (221 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Live end-to-end verification (hits live network endpoints + local headless Chrome)
@@ -265,8 +266,8 @@ No. It intentionally avoids background daemons and constant polling. Double-clic
 **Q2: Why do Scamalytics or proxycheck.io occasionally show rate-limit / quota warnings?**
 Scamalytics may rate-limit frequent queries, and keyless `proxycheck.io` allows 100 queries/day per IP (which shared proxy nodes can exhaust). Both automatically degrade to informational (`INFO`) and never block core leak checks.
 
-**Q3: Why not just force Cloudflare DoH (`secure` mode) inside Chrome?**
-Forcing Cloudflare DoH in Chrome prevents resolving internal corporate domains. Combining Clash Verge `strict-route: true` with `nameserver-policy` prevents leaks while keeping intranet access intact.
+**Q3: Why not leave Chrome Secure DNS enabled (`automatic` or `secure` Cloudflare mode)?**
+Besides breaking internal corporate DNS resolution, Chrome's built-in DoH can bypass Clash Fake-IP via raw IPs or trigger Cloudflare ECH (`cloudflare-ech.com`), masking the real SNI so Claude/ChatGPT web requests fall through to the default proxy group. Disable Chrome Safe DNS (`DnsOverHttpsMode = off`) and let Clash Verge handle encrypted DoH via `strict-route: true`, `sniffer`, and `nameserver-policy`.
 
 **Q4: Why didn't an already-open Chrome tab reflect the new timezone after syncing?**
 Chromium caches the OS timezone per renderer process at startup. Open a new tab or restart Chrome to pick up the updated `Intl` timezone.

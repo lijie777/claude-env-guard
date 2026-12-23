@@ -71,6 +71,7 @@ namespace ClaudeEnvGuard.Core.Fixes
                 FixActionType.RestoreBeijingTimezone => RunSetTimezoneAsync("China Standard Time"),
                 FixActionType.DisableIpv6 => RunDisableIpv6Async(payload),
                 FixActionType.DisableSystemProxy => Task.FromResult(RunDisableSystemProxy()),
+                FixActionType.DisableChromeDoh => Task.FromResult(RunDisableChromeDoh()),
                 FixActionType.OpenClashVergeGuide => Task.FromResult(OpenClashVerge()),
                 FixActionType.OpenChromeSettings => Task.FromResult(OpenChromeSettings(payload)),
                 _ => Task.FromResult(new FixOutcome { Success = false, Message = "该检查项暂无自动修复动作。" })
@@ -173,6 +174,43 @@ namespace ClaudeEnvGuard.Core.Fixes
             catch (Exception ex)
             {
                 return new FixOutcome { Success = false, Message = $"关闭系统代理失败：{ex.Message}" };
+            }
+        }
+
+        private static FixOutcome RunDisableChromeDoh()
+        {
+            try
+            {
+                using var hklm = Registry.LocalMachine.OpenSubKey(@"Software\Policies\Google\Chrome");
+                var hklmMode = hklm?.GetValue("DnsOverHttpsMode") as string;
+                if (!string.IsNullOrWhiteSpace(hklmMode) && !string.Equals(hklmMode.Trim(), "off", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new FixOutcome
+                    {
+                        Success = false,
+                        Message = $"检测到 HKLM 机器级策略已强制设置 DnsOverHttpsMode={hklmMode.Trim()}，优先级高于当前用户策略，需管理员修改 HKLM 注册表或组策略。"
+                    };
+                }
+
+                using var key = Registry.CurrentUser.CreateSubKey(@"Software\Policies\Google\Chrome", writable: true);
+                if (key == null) return new FixOutcome { Success = false, Message = "无法打开或创建 HKCU Chrome 策略注册表项。" };
+                key.SetValue("DnsOverHttpsMode", "off", RegistryValueKind.String);
+                var actual = key.GetValue("DnsOverHttpsMode") as string;
+                if (!string.Equals(actual, "off", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new FixOutcome { Success = false, Message = "写入后未能确认 DnsOverHttpsMode = off。", ShouldRecheck = true };
+                }
+
+                return new FixOutcome
+                {
+                    Success = true,
+                    Message = "已写入 HKCU 策略 DnsOverHttpsMode = off（请在 Chrome 打开 chrome://policy 点「重新加载政策」或重启浏览器，并清理连接池）。",
+                    ShouldRecheck = true
+                };
+            }
+            catch (Exception ex)
+            {
+                return new FixOutcome { Success = false, Message = $"写入 Chrome 安全 DNS 策略失败：{ex.Message}" };
             }
         }
 
