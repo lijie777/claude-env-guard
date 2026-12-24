@@ -549,6 +549,48 @@ function Disable-TestBinding { param($InputObject,$Confirm)
                 Assert((await Audit(provDisabledYaml)).Status == CheckStatus.Ok,
                     "Clash audit passes when proxy-provider health-check is disabled");
 
+                // Proxy-group boundary regressions: exclude-filter before name, proxies before name, flow-mapping boundary, 2-space indent
+                var excludeFilterNextYaml = prefix + "\n  - US01\n  - REJECT\n  type: select\n" +
+                    "- exclude-filter: 官网|剩余流量\n  name: 念云\n  proxies:\n  - 香港01\n  - DIRECT\n  type: select\n" +
+                    "- exclude-filter: 官网|剩余流量\n  name: 自动选择\n  proxies:\n  - 日本01\n  type: select" + suffix;
+                var excludeFilterNextAudit = EnvParsers.AuditClashConfig(excludeFilterNextYaml);
+                Assert(excludeFilterNextAudit.HasClaudeUsGroup && excludeFilterNextAudit.ClaudeUsNodes.Count == 2
+                    && excludeFilterNextAudit.ClaudeUsPollutedNodes.Count == 0
+                    && (await Audit(excludeFilterNextYaml)).Status == CheckStatus.Ok,
+                    "Clash audit isolates Claude-US when following groups start with - exclude-filter:");
+
+                var excludeFilterSelfYaml = prefix.Replace("- name: Claude-US\n  proxies: ",
+                    "- exclude-filter: 官网|剩余流量\n  name: Claude-US\n  proxies:\n  - US01\n  - REJECT\n  type: select\n" +
+                    "- exclude-filter: 官网\n  name: Main\n  proxies:\n  - HK01\n  type: select") + suffix;
+                Assert((await Audit(excludeFilterSelfYaml)).Status == CheckStatus.Ok,
+                    "Clash audit recognizes Claude-US when - exclude-filter: precedes name:");
+
+                var proxiesBeforeNameYaml = prefix.Replace("- name: Claude-US\n  proxies: ",
+                    "- proxies:\n  - US01\n  - REJECT\n  name: Claude-US\n  type: select\n" +
+                    "- proxies:\n  - HK01\n  - DIRECT\n  name: Main\n  type: select") + suffix;
+                var proxiesBeforeNameAudit = EnvParsers.AuditClashConfig(proxiesBeforeNameYaml);
+                Assert(proxiesBeforeNameAudit.HasClaudeUsGroup && proxiesBeforeNameAudit.ClaudeUsNodes.Count == 2
+                    && proxiesBeforeNameAudit.ClaudeUsPollutedNodes.Count == 0
+                    && (await Audit(proxiesBeforeNameYaml)).Status == CheckStatus.Ok,
+                    "Clash audit handles proxies: appearing before name: in Claude-US and sibling groups");
+
+                var flowBoundaryYaml = prefix + "\n  - US01\n  - REJECT\n  type: select\n" +
+                    "- { name: Other, type: select, proxies: [HK01, DIRECT] }\n" +
+                    "- exclude-filter: 官网\n  name: Main\n  proxies:\n  - JP01\n  type: select" + suffix;
+                var flowBoundaryAudit = EnvParsers.AuditClashConfig(flowBoundaryYaml);
+                Assert(flowBoundaryAudit.HasClaudeUsGroup && flowBoundaryAudit.ClaudeUsNodes.Count == 2
+                    && flowBoundaryAudit.ClaudeUsPollutedNodes.Count == 0
+                    && (await Audit(flowBoundaryYaml)).Status == CheckStatus.Ok,
+                    "Clash audit closes Claude-US cleanly at flow-mapping sibling group boundary");
+
+                var indentedGroupsYaml = prefix.Replace("- name: Claude-US\n  proxies: ",
+                    "  - exclude-filter: 官网\n    name: Claude-US\n    proxies:\n      - US01\n      - REJECT\n    type: select\n" +
+                    "  - exclude-filter: 官网\n    name: Main\n    include-all: true\n    proxies:\n      - HK01\n    type: select") + suffix;
+                var indentedAudit = EnvParsers.AuditClashConfig(indentedGroupsYaml);
+                Assert(indentedAudit.HasClaudeUsGroup && indentedAudit.ClaudeUsNodes.Count == 2
+                    && !indentedAudit.UnsupportedList && (await Audit(indentedGroupsYaml)).Status == CheckStatus.Ok,
+                    "Clash audit supports 2-space indented proxy-groups and ignores sibling include-all");
+
                 // Chrome DoH policy priority & DisableChromeDoh fix regressions
                 var p1 = EnvParsers.ResolveEffectiveChromeDoh("secure", "off", "off");
                 Assert(p1.EffectiveMode == "secure" && p1.Source == "HKLM 策略" && p1.BlockedByHklm,

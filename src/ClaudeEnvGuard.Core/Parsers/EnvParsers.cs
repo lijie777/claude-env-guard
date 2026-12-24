@@ -653,9 +653,13 @@ namespace ClaudeEnvGuard.Core.Parsers
             var lines = yamlContent.Split(new[] { '\r', '\n' });
             string section = "";
             string dnsSub = "";
+            int? proxyGroupIndent = null;
+            bool hasActiveGroup = false;
             string currentGroupName = "";
-            bool inClaudeGroup = false;
-            bool inClaudeProxies = false;
+            string currentGroupType = "";
+            var currentGroupProxies = new List<string>();
+            bool currentGroupInProxies = false;
+            bool currentGroupUnsupported = false;
             bool inProviderHealthCheck = false;
             string? pendingPolicyKey = null;
             int pendingPolicyValues = 0;
@@ -698,6 +702,64 @@ namespace ClaudeEnvGuard.Core.Parsers
                     claudeUsPolluted.Add(node);
             }
 
+            void FlushPendingGroup()
+            {
+                if (!hasActiveGroup) return;
+                if (currentGroupType.Equals("url-test", StringComparison.OrdinalIgnoreCase)
+                    || currentGroupType.Equals("fallback", StringComparison.OrdinalIgnoreCase)
+                    || currentGroupType.Equals("load-balance", StringComparison.OrdinalIgnoreCase))
+                {
+                    autoTestGroups.Add(string.IsNullOrWhiteSpace(currentGroupName) ? currentGroupType : currentGroupName);
+                }
+                if (currentGroupName.Equals("Claude-US", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasClaudeUsGroup = true;
+                    unsupportedList |= currentGroupUnsupported;
+                    foreach (var node in currentGroupProxies) AddNode(node);
+                }
+                hasActiveGroup = false;
+                currentGroupName = "";
+                currentGroupType = "";
+                currentGroupProxies.Clear();
+                currentGroupInProxies = false;
+                currentGroupUnsupported = false;
+            }
+
+            void ApplyGroupField(string fieldLine)
+            {
+                var trimmedField = fieldLine.Trim();
+                if (trimmedField.Length == 0) return;
+
+                var kvMatch = Regex.Match(trimmedField, @"^([a-zA-Z0-9_-]+):\s*(.*)$");
+                if (!kvMatch.Success) return;
+
+                var key = kvMatch.Groups[1].Value;
+                var val = kvMatch.Groups[2].Value.Trim();
+
+                if (key.Equals("proxies", StringComparison.OrdinalIgnoreCase))
+                {
+                    currentGroupInProxies = val.Length == 0;
+                    if (!currentGroupInProxies) currentGroupUnsupported |= !ReadInlineList(val, currentGroupProxies.Add);
+                    return;
+                }
+
+                currentGroupInProxies = false;
+                if (key.Equals("name", StringComparison.OrdinalIgnoreCase))
+                {
+                    currentGroupName = val.Trim('\'', '"');
+                }
+                else if (key.Equals("type", StringComparison.OrdinalIgnoreCase))
+                {
+                    currentGroupType = val.Trim('\'', '"');
+                }
+                else if (key.Equals("use", StringComparison.OrdinalIgnoreCase)
+                    || (key.Equals("include-all", StringComparison.OrdinalIgnoreCase)
+                        && val.Trim('\'', '"').Equals("true", StringComparison.OrdinalIgnoreCase)))
+                {
+                    currentGroupUnsupported = true;
+                }
+            }
+
             foreach (var line in lines)
             {
                 var raw = Regex.Replace(line, @"\s+#.*$", "");
@@ -708,6 +770,7 @@ namespace ClaudeEnvGuard.Core.Parsers
                 if (Regex.IsMatch(raw, @"^[a-zA-Z0-9_-]+:"))
                 {
                     FlushPendingPolicy();
+                    FlushPendingGroup();
                     section = raw.Substring(0, raw.IndexOf(':')).Trim();
                     if (section == "ipv6")
                     {
@@ -716,9 +779,7 @@ namespace ClaudeEnvGuard.Core.Parsers
                             globalIpv6 = enabled;
                     }
                     dnsSub = "";
-                    currentGroupName = "";
-                    inClaudeGroup = false;
-                    inClaudeProxies = false;
+                    proxyGroupIndent = null;
                     inProviderHealthCheck = false;
                     continue;
                 }
@@ -804,53 +865,43 @@ namespace ClaudeEnvGuard.Core.Parsers
                 }
                 else if (section == "proxy-groups")
                 {
-                    var nameMatch = Regex.Match(raw, @"^\s*-\s*name:\s*(.+)$");
-                    if (nameMatch.Success)
-                    {
-                        var gName = nameMatch.Groups[1].Value.Trim().Trim('\'', '"');
-                        currentGroupName = gName;
-                        inClaudeGroup = gName.Equals("Claude-US", StringComparison.OrdinalIgnoreCase);
-                        inClaudeProxies = false;
-                        if (inClaudeGroup) hasClaudeUsGroup = true;
-                        continue;
-                    }
+                    var indent = raw.Length - trimmed.Length;
+                    var isDash = trimmed == "-"
+                        || trimmed.StartsWith("- ", StringComparison.Ordinal)
+                        || trimmed.StartsWith("-\t", StringComparison.Ordinal);
 
-                    if (trimmed.StartsWith("- {", StringComparison.Ordinal))
+                    if (isDash && (!proxyGroupIndent.HasValue || indent == proxyGroupIndent.Value))
                     {
-                        var inlineType = Regex.Match(trimmed, @"\btype:\s*['""]?(url-test|fallback|load-balance)['""]?\b", RegexOptions.IgnoreCase);
-                        if (inlineType.Success)
+                        FlushPendingGroup();
+                        proxyGroupIndent = indent;
+
+                        var afterDash = trimmed.Length > 1 ? trimmed.Substring(1).TrimStart() : "";
+                        if (afterDash.StartsWith("{", StringComparison.Ordinal))
                         {
-                            var inlineName = Regex.Match(trimmed, @"\bname:\s*['""]?([^,'""}]+)['""]?", RegexOptions.IgnoreCase);
-                            autoTestGroups.Add(inlineName.Success ? inlineName.Groups[1].Value.Trim() : inlineType.Groups[1].Value);
-                        }
-                        continue;
-                    }
-
-                    var typeMatch = Regex.Match(raw, @"^\s*(?:-\s+)?type:\s*['""]?(url-test|fallback|load-balance)['""]?\s*$", RegexOptions.IgnoreCase);
-                    if (typeMatch.Success)
-                    {
-                        autoTestGroups.Add(string.IsNullOrWhiteSpace(currentGroupName) ? typeMatch.Groups[1].Value : currentGroupName);
-                    }
-
-                    if (inClaudeGroup)
-                    {
-                        if (trimmed.StartsWith("proxies:", StringComparison.Ordinal))
-                        {
-                            var value = trimmed.Substring("proxies:".Length).Trim();
-                            inClaudeProxies = value.Length == 0;
-                            if (!inClaudeProxies) unsupportedList |= !ReadInlineList(value, AddNode);
+                            var inlineType = Regex.Match(afterDash, @"\btype:\s*['""]?(url-test|fallback|load-balance)['""]?\b", RegexOptions.IgnoreCase);
+                            if (inlineType.Success)
+                            {
+                                var inlineName = Regex.Match(afterDash, @"\bname:\s*['""]?([^,'""}]+)['""]?", RegexOptions.IgnoreCase);
+                                autoTestGroups.Add(inlineName.Success ? inlineName.Groups[1].Value.Trim() : inlineType.Groups[1].Value);
+                            }
                             continue;
                         }
-                        if (trimmed.StartsWith("use:", StringComparison.Ordinal) || trimmed.StartsWith("include-all: true", StringComparison.Ordinal))
-                            unsupportedList = true;
-                        if (inClaudeProxies && trimmed.StartsWith("-", StringComparison.Ordinal))
-                        {
-                            AddNode(trimmed.Substring(1).Trim().Trim('\'', '"'));
-                        }
-                        else if (inClaudeProxies && Regex.IsMatch(raw, @"^\s+[a-zA-Z0-9_-]+:"))
-                        {
-                            inClaudeProxies = false;
-                        }
+
+                        hasActiveGroup = true;
+                        if (afterDash.Length > 0) ApplyGroupField(afterDash);
+                        continue;
+                    }
+
+                    if (!hasActiveGroup) continue;
+
+                    if (currentGroupInProxies && isDash)
+                    {
+                        var item = trimmed.Length > 1 ? trimmed.Substring(1).Trim().Trim('\'', '"') : "";
+                        if (item.Length > 0) currentGroupProxies.Add(item);
+                    }
+                    else if (!isDash)
+                    {
+                        ApplyGroupField(trimmed);
                     }
                 }
                 else if (section == "proxy-providers")
@@ -942,6 +993,7 @@ namespace ClaudeEnvGuard.Core.Parsers
             }
 
             FlushPendingPolicy();
+            FlushPendingGroup();
 
             var missingAnthropicCidrs = new List<string>();
             if (!hasAnthropicV4A) missingAnthropicCidrs.Add("160.79.104.0/23");
