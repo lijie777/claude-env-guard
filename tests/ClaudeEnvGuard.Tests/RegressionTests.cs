@@ -424,7 +424,7 @@ function Disable-TestBinding { param($InputObject,$Confirm)
                     File.WriteAllText(file, yaml);
                     return await check.RunAsync(empty, ct);
                 }
-                const string prefix = "dns:\n  ipv6: false\n  respect-rules: true\n  nameserver: [https://1.1.1.1/dns-query]\n" +
+                const string prefix = "dns:\n  enable: true\n  enhanced-mode: fake-ip\n  fake-ip-filter-mode: blacklist\n  ipv6: false\n  respect-rules: true\n  nameserver: [https://1.1.1.1/dns-query]\n" +
                     "  nameserver-policy:\n" +
                     "    +.claude.ai: https://1.1.1.1/dns-query#Claude-US\n" +
                     "    +.claudemcpcontent.com: https://1.1.1.1/dns-query#Claude-US\n" +
@@ -439,7 +439,9 @@ function Disable-TestBinding { param($InputObject,$Confirm)
                     "- DOMAIN-SUFFIX,claudemcpcontent.com,Claude-US\n" +
                     "- DOMAIN-SUFFIX,oaistatsig.com,Claude-US\n" +
                     "- DOMAIN-SUFFIX,openaimerge.com,Claude-US\n" +
-                    "- IP-CIDR,160.79.104.0/21,Claude-US,no-resolve\n" +
+                    "- IP-CIDR,160.79.104.0/23,Claude-US,no-resolve\n" +
+                    "- IP-CIDR,153.61.224.0/22,Claude-US,no-resolve\n" +
+                    "- IP-CIDR6,2607:6bc0::/48,Claude-US,no-resolve\n" +
                     "- PROCESS-NAME-REGEX,(?i)^claude\\.exe($|\\.),Claude-US";
                 Assert((await Audit("")).Status != CheckStatus.Ok && (await Audit("mode: rule")).Status != CheckStatus.Ok,
                     "Missing Clash DNS evidence cannot pass");
@@ -462,17 +464,25 @@ function Disable-TestBinding { param($InputObject,$Confirm)
                 Assert(noSnifferRes.Status == CheckStatus.Warn && noSnifferRes.Summary.Contains("sniffer"),
                     "Clash audit warns when sniffer or parse-pure-ip is missing");
 
-                var noIpCidr = suffix.Replace("- IP-CIDR,160.79.104.0/21,Claude-US,no-resolve\n", "");
+                var noIpCidr = suffix.Replace("- IP-CIDR,153.61.224.0/22,Claude-US,no-resolve\n", "");
                 var noIpCidrRes = await Audit(prefix + "[US, REJECT]" + noIpCidr);
-                Assert(noIpCidrRes.Status == CheckStatus.Warn && noIpCidrRes.Summary.Contains("160.79.104.0/21"),
-                    "Clash audit warns when Anthropic IP-CIDR is missing");
+                Assert(noIpCidrRes.Status == CheckStatus.Warn && noIpCidrRes.Summary.Contains("153.61.224.0/22"),
+                    "Clash audit warns when second Anthropic IPv4 CIDR is missing");
+
+                var legacyOnlyIp = suffix
+                    .Replace("- IP-CIDR,160.79.104.0/23,Claude-US,no-resolve\n", "- IP-CIDR,160.79.104.0/21,Claude-US,no-resolve\n")
+                    .Replace("- IP-CIDR,153.61.224.0/22,Claude-US,no-resolve\n", "")
+                    .Replace("- IP-CIDR6,2607:6bc0::/48,Claude-US,no-resolve\n", "");
+                var legacyIpRes = await Audit(prefix + "[US, REJECT]" + legacyOnlyIp);
+                Assert(legacyIpRes.Status == CheckStatus.Warn && legacyIpRes.Summary.Contains("160.79.104.0/23") && legacyIpRes.Summary.Contains("153.61.224.0/22"),
+                    "Clash audit warns when only legacy /21 CIDR is configured");
 
                 var exactProc = suffix.Replace("PROCESS-NAME-REGEX,(?i)^claude\\.exe($|\\.),Claude-US", "PROCESS-NAME,claude.exe,Claude-US");
                 var exactProcRes = await Audit(prefix + "[US, REJECT]" + exactProc);
                 Assert(exactProcRes.Status == CheckStatus.Warn && exactProcRes.Summary.Contains("正则"),
                     "Clash audit warns when claude.exe process rule is not regex");
 
-                var badOrder = "\nrules:\n- PROCESS-NAME-REGEX,(?i)^claude\\.exe($|\\.),Claude-US\n- IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n- IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n- DOMAIN-SUFFIX,claude.ai,Claude-US\n- DOMAIN-SUFFIX,claudemcpcontent.com,Claude-US\n- DOMAIN-SUFFIX,oaistatsig.com,Claude-US\n- DOMAIN-SUFFIX,openaimerge.com,Claude-US\n- IP-CIDR,160.79.104.0/21,Claude-US,no-resolve";
+                var badOrder = "\nrules:\n- PROCESS-NAME-REGEX,(?i)^claude\\.exe($|\\.),Claude-US\n- IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n- IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n- DOMAIN-SUFFIX,claude.ai,Claude-US\n- DOMAIN-SUFFIX,claudemcpcontent.com,Claude-US\n- DOMAIN-SUFFIX,oaistatsig.com,Claude-US\n- DOMAIN-SUFFIX,openaimerge.com,Claude-US\n- IP-CIDR,160.79.104.0/23,Claude-US,no-resolve\n- IP-CIDR,153.61.224.0/22,Claude-US,no-resolve\n- IP-CIDR6,2607:6bc0::/48,Claude-US,no-resolve";
                 var badOrderRes = await Audit(prefix + "[US, REJECT]" + badOrder);
                 Assert(badOrderRes.Status == CheckStatus.Warn && badOrderRes.Summary.Contains("127.0.0.0/8"),
                     "Clash audit warns when loopback/private DIRECT comes after process rule");
@@ -490,6 +500,54 @@ function Disable-TestBinding { param($InputObject,$Confirm)
                 var gptWithCodex = gptNoCodex + "\n- PROCESS-NAME-REGEX,(?i)^(codex|chatgpt)\\.exe($|\\.),Claude-US";
                 Assert((await Audit(prefix + "[US, REJECT]" + gptWithCodex)).Status == CheckStatus.Ok,
                     "Clash audit passes complete Claude + ChatGPT hardened config");
+
+                // Aligned US node filter regressions (US01/LAX/洛杉矶 accepted; Non-US/非 US/South America/Baja California/info nodes rejected)
+                Assert((await Audit(prefix + "['US01', 'US_01', 'USA2', 'LAX01', '洛杉矶-01', 'Silicon Valley 1', REJECT]" + suffix)).Status == CheckStatus.Ok,
+                    "Clash audit accepts aligned US node naming variants");
+                foreach (var badNode in new[] { "Non-US 01", "非 US 02", "非美国01", "South America 01", "North America 01", "Baja California 01", "San Jose Costa Rica", "剩余流量 US 100GB" })
+                {
+                    var pollutedRes = await Audit(prefix + $"['US01', '{badNode}', REJECT]" + suffix);
+                    Assert(pollutedRes.Status == CheckStatus.Fail, $"Clash audit fails polluted US candidate: {badNode}");
+                }
+
+                // DNS mode, conflicting nameserver-policy subdomains, auto-test groups & provider health-check regressions
+                var dnsOffRes = await Audit(prefix.Replace("enable: true", "enable: false") + "[US01, REJECT]" + suffix);
+                Assert(dnsOffRes.Status == CheckStatus.Warn && dnsOffRes.Summary.Contains("dns.enable"),
+                    "Clash audit warns when dns.enable is false");
+
+                var redirHostRes = await Audit(prefix.Replace("enhanced-mode: fake-ip", "enhanced-mode: redir-host") + "[US01, REJECT]" + suffix);
+                Assert(redirHostRes.Status == CheckStatus.Warn && redirHostRes.Summary.Contains("enhanced-mode"),
+                    "Clash audit warns when dns.enhanced-mode is not fake-ip");
+
+                var whitelistRes = await Audit(prefix.Replace("fake-ip-filter-mode: blacklist", "fake-ip-filter-mode: whitelist") + "[US01, REJECT]" + suffix);
+                Assert(whitelistRes.Status == CheckStatus.Warn && whitelistRes.Summary.Contains("fake-ip-filter-mode"),
+                    "Clash audit warns when fake-ip-filter-mode is whitelist");
+
+                var conflictDnsYaml = prefix.Replace("    +.claude.ai: https://1.1.1.1/dns-query#Claude-US\n",
+                    "    +.claude.ai: https://1.1.1.1/dns-query#Claude-US\n    api.anthropic.com: 9.9.9.9\n") + "[US01, REJECT]" + suffix;
+                var conflictDnsRes = await Audit(conflictDnsYaml);
+                Assert(conflictDnsRes.Status == CheckStatus.Warn && conflictDnsRes.Summary.Contains("api.anthropic.com"),
+                    "Clash audit warns on conflicting exact AI subdomain in nameserver-policy");
+
+                var commaConflictYaml = prefix.Replace("    +.claude.ai: https://1.1.1.1/dns-query#Claude-US\n",
+                    "    +.claude.ai: https://1.1.1.1/dns-query#Claude-US\n    'api.openai.com,example.com': 9.9.9.9\n") + "[US01, REJECT]" + suffix;
+                var commaConflictRes = await Audit(commaConflictYaml);
+                Assert(commaConflictRes.Status == CheckStatus.Warn && commaConflictRes.Summary.Contains("api.openai.com"),
+                    "Clash audit warns on comma-separated conflicting AI domain in nameserver-policy");
+
+                var autoGroupYaml = prefix + "[US01, REJECT]\n- name: Auto\n  type: fallback\n  proxies: [US01]" + suffix;
+                var autoGroupRes = await Audit(autoGroupYaml);
+                Assert(autoGroupRes.Status == CheckStatus.Warn && autoGroupRes.Summary.Contains("自动测速"),
+                    "Clash audit warns on url-test/fallback/load-balance groups");
+
+                var provEnabledYaml = prefix + "[US01, REJECT]\nproxy-providers:\n  p1:\n    type: file\n    health-check:\n      enable: true" + suffix;
+                var provEnabledRes = await Audit(provEnabledYaml);
+                Assert(provEnabledRes.Status == CheckStatus.Warn && provEnabledRes.Summary.Contains("proxy-provider"),
+                    "Clash audit warns on proxy-provider with health-check enabled");
+
+                var provDisabledYaml = prefix + "[US01, REJECT]\nproxy-providers:\n  p1:\n    type: file\n    health-check:\n      enable: false" + suffix;
+                Assert((await Audit(provDisabledYaml)).Status == CheckStatus.Ok,
+                    "Clash audit passes when proxy-provider health-check is disabled");
 
                 // Chrome DoH policy priority & DisableChromeDoh fix regressions
                 var p1 = EnvParsers.ResolveEffectiveChromeDoh("secure", "off", "off");

@@ -157,20 +157,27 @@ namespace ClaudeEnvGuard.Core.Models
     {
         public bool Found { get; init; }
         public bool? GlobalIpv6 { get; init; }
+        public bool? DnsEnable { get; init; }
+        public string? DnsEnhancedMode { get; init; }
+        public string? FakeIpFilterMode { get; init; }
         public bool? DnsIpv6 { get; init; }
         public bool? RespectRules { get; init; }
         public bool HasNameserver { get; init; }
         public bool UnsupportedList { get; init; }
         public bool HasAutoSelectDnsBinding { get; init; }
         public bool HasDomesticDefaultNameserver { get; init; }
+        public List<string> ConflictingDnsSubdomains { get; init; } = new();
         public bool HasClaudeUsGroup { get; init; }
         public List<string> ClaudeUsNodes { get; init; } = new();
         public List<string> ClaudeUsPollutedNodes { get; init; } = new();
+        public List<string> AutoTestGroups { get; init; } = new();
+        public int ProvidersWithHealthCheckEnabled { get; init; }
         public bool HasClaudeUsRules { get; init; }
         public bool HasClaudeUsDnsPolicy { get; init; }
         public bool? SnifferEnable { get; init; }
         public bool? SnifferParsePureIp { get; init; }
         public bool HasAnthropicIpCidr { get; init; }
+        public List<string> MissingAnthropicIpCidrs { get; init; } = new();
         public bool HasClaudeProcessRule { get; init; }
         public bool HasClaudeProcessRegex { get; init; }
         public bool LoopbackDirectBeforeProcessRule { get; init; } = true;

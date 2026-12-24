@@ -1406,12 +1406,25 @@ namespace ClaudeEnvGuard.Core.Checks
             var incomplete = !audit.Found || !audit.DnsIpv6.HasValue || !audit.RespectRules.HasValue
                 || !audit.HasNameserver || audit.UnsupportedList;
             if (incomplete) warns.Add("DNS 关键字段缺失或列表格式无法识别");
+            if (audit.DnsEnable == false) warns.Add("dns.enable 为 false（DNS 接管未开启）");
+            if (!string.IsNullOrWhiteSpace(audit.DnsEnhancedMode)
+                && !audit.DnsEnhancedMode.Equals("fake-ip", StringComparison.OrdinalIgnoreCase))
+                warns.Add($"dns.enhanced-mode 为 {audit.DnsEnhancedMode}（建议使用 fake-ip）");
+            if (!string.IsNullOrWhiteSpace(audit.FakeIpFilterMode)
+                && !audit.FakeIpFilterMode.Equals("blacklist", StringComparison.OrdinalIgnoreCase))
+                warns.Add($"dns.fake-ip-filter-mode 为 {audit.FakeIpFilterMode}（非 blacklist 可能导致过滤失效）");
             if (audit.DnsIpv6 == true) warns.Add("dns.ipv6 为 true（建议关闭）");
             if (audit.RespectRules == false) warns.Add("dns.respect-rules 为 false（DNS 可能不按分流走代理）");
             if (audit.HasAutoSelectDnsBinding) warns.Add("nameserver 绑定了 #自动选择/#故障转移（易跨区脱节）");
             if (audit.HasDomesticDefaultNameserver) warns.Add("主 nameserver 混入了国内 DNS 或 system");
+            if (audit.ConflictingDnsSubdomains.Count > 0)
+                warns.Add($"nameserver-policy 存在未绑定 Claude-US 的受保护域名冲突 ({string.Join(", ", audit.ConflictingDnsSubdomains.Take(3))})");
             if (audit.SnifferEnable != true || audit.SnifferParsePureIp != true)
                 warns.Add("未开启 sniffer 或 parse-pure-ip（纯 IP 连接可能绕过域名规则）");
+            if (audit.AutoTestGroups.Count > 0)
+                warns.Add($"存在 {audit.AutoTestGroups.Count} 个自动测速策略组 (url-test/fallback/load-balance)，可能后台探测多国节点");
+            if (audit.ProvidersWithHealthCheckEnabled > 0)
+                warns.Add($"存在 {audit.ProvidersWithHealthCheckEnabled} 个启用 health-check 的 proxy-provider");
 
             if (audit.HasClaudeUsGroup)
             {
@@ -1427,8 +1440,8 @@ namespace ClaudeEnvGuard.Core.Checks
                     warns.Add("已建 Claude-US 组但缺少 claude.ai/anthropic.com 分流规则");
                 if (!audit.HasClaudeUsDnsPolicy)
                     warns.Add("Claude-US 缺少 nameserver-policy 独立 DNS 锁定");
-                if (!audit.HasAnthropicIpCidr)
-                    warns.Add("缺少 Anthropic 官方 IP 段规则 (160.79.104.0/21)");
+                if (audit.MissingAnthropicIpCidrs.Count > 0)
+                    warns.Add($"缺少 Anthropic 官方入口 IP 段规则: {string.Join(", ", audit.MissingAnthropicIpCidrs)}");
                 if (!audit.HasClaudeProcessRule)
                     warns.Add("缺少 claude.exe 主进程分流规则（遥测可能漏出）");
                 else if (!audit.HasClaudeProcessRegex)
@@ -1445,11 +1458,13 @@ namespace ClaudeEnvGuard.Core.Checks
 
             const string source = "Clash 配置文件（静态审计）";
             var nodes = audit.HasClaudeUsGroup ? $"识别到 {audit.ClaudeUsNodes.Count} 项" : "未识别到该组";
-            var observed = $"dns.ipv6={audit.DnsIpv6?.ToString() ?? "未设"} · respect-rules={audit.RespectRules?.ToString() ?? "未设"}"
+            var observed = $"dns.enable={audit.DnsEnable?.ToString() ?? "未设"} · enhanced-mode={audit.DnsEnhancedMode ?? "未设"} · fake-ip-filter-mode={audit.FakeIpFilterMode ?? "未设"}"
+                + $" · dns.ipv6={audit.DnsIpv6?.ToString() ?? "未设"} · respect-rules={audit.RespectRules?.ToString() ?? "未设"}"
                 + $" · sniffer={audit.SnifferEnable?.ToString() ?? "未设"}/pure-ip={audit.SnifferParsePureIp?.ToString() ?? "未设"}"
                 + $" · 已识别 nameserver={audit.HasNameserver} · 自动选择={audit.HasAutoSelectDnsBinding} · 国内 DNS={audit.HasDomesticDefaultNameserver}"
+                + $" · DNS子域冲突={audit.ConflictingDnsSubdomains.Count} · 自动测速组={audit.AutoTestGroups.Count} · provider测速={audit.ProvidersWithHealthCheckEnabled}"
                 + $" · Claude-US={nodes} · 分流规则={audit.HasClaudeUsRules} · DNS 策略={audit.HasClaudeUsDnsPolicy}"
-                + $" · Anthropic IP段={audit.HasAnthropicIpCidr} · claude进程={audit.HasClaudeProcessRule}(正则={audit.HasClaudeProcessRegex})"
+                + $" · Anthropic IP段完整={audit.HasAnthropicIpCidr}(缺={audit.MissingAnthropicIpCidrs.Count}) · claude进程={audit.HasClaudeProcessRule}(正则={audit.HasClaudeProcessRegex})"
                 + $" · 附属缺口(规则={audit.MissingAuxRuleDomains.Count},DNS={audit.MissingAuxDnsDomains.Count})";
             var status = fails.Count > 0 ? CheckStatus.Fail : incomplete ? CheckStatus.Unknown :
                 warns.Count > 0 ? CheckStatus.Warn : CheckStatus.Ok;

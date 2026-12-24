@@ -77,7 +77,7 @@
 | **红线防泄露** | **DNS 泄露与跨区脱节检测** | 并发向 `bash.ws` 发送 5 组随机域名探测并读取权威 DNS 记录 | 检出任意中国 DNS → `高风险`；0 中国 DNS 但 DNS 国家与出口 IP 国家不一致 → `提示`；0 中国 DNS 且全部同国 → `通过`，无记录或关键字段不足 → `未确认` |
 | **红线防泄露** | **IPv6 泄露检测** | 并行检查 Windows IPv6 绑定、默认路由、全局单播地址和 `api6.ipify.org`，结合本轮 Clash 配置 | 外部返回 IPv6 → `提示`。系统明确报告网络不可达或不支持地址族 → `通过`。遇到 EOF、超时等连接失败，仅在有活跃物理网卡且全部禁用 IPv6、无 IPv6 默认路由和全局单播地址、Clash 的 `ipv6` 与 `dns.ipv6` 均为 `false` 时按本机状态通过。证据不足、HTTP 错误或无效响应 → `未确认`。 |
 | **红线防泄露** | **TUN 虚拟网卡与 Clash 严格路由** | 检查活跃 TUN 网卡（`Meta/Mihomo/Clash/Wintun`）与 `clash-verge.yaml` 中的 `tun.strict-route` | TUN 活跃且 `strict-route: true` → `通过`；未开严格路由或未检测到 TUN → `提示` |
-| **红线防泄露** | **Clash DNS 与硬熔断配置深度审计** | 解析 `clash-verge.yaml` 校验 `dns.ipv6`、`respect-rules`、`nameserver`、`sniffer`（`enable` + `parse-pure-ip`），以及 `Claude-US` 熔断组纯净度、Anthropic IP 段（`160.79.104.0/21`）、`claude.exe`/`codex`/`ChatGPT` 主进程正则与内网直连顺序、附属域名（`claudemcpcontent.com`、`oaistatsig.com`、`openaimerge.com`）规则与 DNS 策略 | 全部合规且 `Claude-US` 仅含美国节点与 `REJECT` → `通过`；缺 `sniffer`/IP 段/主进程正则/附属域名或规则顺序有误伤风险 → `提示`；关键字段缺失、列表无法识别或组缺少节点/`REJECT` → `未确认`；`Claude-US` 混入非美/`DIRECT` → `高风险` |
+| **红线防泄露** | **Clash DNS 与硬熔断配置深度审计** | 解析 `clash-verge.yaml` 校验 `dns.enable`、`enhanced-mode`、`fake-ip-filter-mode`、`dns.ipv6`、`respect-rules`、`nameserver`、`nameserver-policy` 受保护域名冲突、`sniffer`（`enable` + `parse-pure-ip`）、残留自动测速组/provider 健康检查，以及 `Claude-US` 熔断组纯净度（与排除词一致）、Anthropic 官方三段入口 IP（`160.79.104.0/23`、`153.61.224.0/22`、`2607:6bc0::/48`）、`claude.exe`/`codex`/`ChatGPT` 主进程正则与内网直连顺序、附属域名（`claudemcpcontent.com`、`oaistatsig.com`、`openaimerge.com`）规则与 DNS 策略 | 全部合规且 `Claude-US` 仅含美国节点与 `REJECT` → `通过`；缺 `sniffer`/IP 段/主进程正则/附属域名、规则顺序有误伤风险、存在冲突 DNS 策略或自动测速组 → `提示`；关键字段缺失、列表无法识别或组缺少节点/`REJECT` → `未确认`；`Claude-US` 混入非美/`DIRECT`/信息节点 → `高风险` |
 | **红线防泄露** | **Windows 多宿主 DNS 防并发策略** | 读取 `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | 值为 `1` → `通过`；未配置或为 `0` → `提示` |
 | **IP 与环境** | **IP 归属、类型与 Proxy 标记** | 查询 `ip-api.com` 获取国家/城市、ASN、`hosting`/`mobile`/`proxy` 标记（使用第三方检测出口） | `proxy=true` → `高风险`；`hosting=true` → `信息`（提示机房属性）；住宅/移动 → `通过` |
 | **IP 与环境** | **Scamalytics IP 欺诈分** | 请求 `https://scamalytics.com/ip/{ip}` 提取 `Fraud Score` | `<= 25` → `通过`；`26~60` → `提示`；`> 60` → `高风险`；限流/超时 → `信息` |
@@ -138,7 +138,7 @@
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# 运行单元测试（221 项断言）
+# 运行单元测试（239 项断言）
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # 直接启动 GUI
@@ -266,7 +266,7 @@ claude-env-guard/
 │       └── Views/
 │           └── MainWindow.xaml / MainWindow.xaml.cs      # 主窗口界面
 └── tests/
-    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（221 项离线单测 + 实机烟雾测）
+    └── ClaudeEnvGuard.Tests/                             # 零依赖断言测试器（239 项离线单测 + 实机烟雾测）
         └── Program.cs
 ```
 
@@ -274,7 +274,7 @@ claude-env-guard/
 
 ## 运行测试
 
-### 1. 离线单元测试（221 项断言，秒级完成）
+### 1. 离线单元测试（239 项断言，秒级完成）
 
 覆盖 Cloudflare Trace 解析、不支持地区判定、Anthropic API WAF 响应判定、`ip-api` 与时区偏差/映射、Scamalytics 解析、`proxycheck.io` 多源代理/VPN 与共享设备估算、第三方 GeoIP 差异与官方检测隔离、本机出口历史漂移与读写、多连接出口锁定与同 `/32` IPv6 池识别、`bash.ws` DNS 泄露/跨区/畸形 JSON、Clash YAML 注释/`strict-route`、`sniffer`、Anthropic IP 段、主进程正则与内网直连顺序、附属域名与 `Claude-US` 硬熔断审计、Chrome `HKLM`/`HKCU` DoH 策略优先级/首选语言/定位授权识别、Claude Code CLI 设置解析与官方端点校验、RFC 5389 STUN 解码与 Transaction ID 校验、RFC1918 私网判定、`ipleak.net` IPv4/IPv6 解析、时区与网卡命令注入白名单拦截、`CheckItemViewModel.CanFix` 通知回归、配置加载与报告生成。另包含缺失数据、脱敏、启动门控和修复结果校验的回归测试。网卡测试在本机 Windows PowerShell 中使用模拟命令，无需提权，不修改真实网卡。
 

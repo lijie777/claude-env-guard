@@ -77,7 +77,7 @@ The reference IP comes from `api.ipify.org`, with `api64.ipify.org` as fallback.
 | **Red-Line** | **DNS Leak & Region Consistency** | 5 concurrent random subdomain probes against `bash.ws` (with empty-result re-poll) | Any `CN` resolver → `FAIL`; 0 `CN` but resolver country differs from egress country → `WARN`; all match → `OK`, missing DNS evidence → `UNKNOWN` |
 | **Red-Line** | **IPv6 Leak Detection** | Check Windows bindings, default routes and global unicast addresses alongside `api6.ipify.org` and the current Clash configuration. | IPv6 response → `WARN`. Explicit network unreachable or unsupported address family → `OK`. On connection failure (including EOF or timeout), local checks pass only with at least one active physical adapter, all such adapters unbound from IPv6, no IPv6 default route or global unicast address, and both `ipv6` and `dns.ipv6` explicitly false in Clash. Insufficient evidence, HTTP errors or malformed responses → `UNKNOWN`. |
 | **Red-Line** | **TUN Adapter & Clash Strict Route** | Inspects active TUN adapters (`Meta/Mihomo/Clash/Wintun`) and `tun.strict-route` in `clash-verge.yaml` | Active TUN + `strict-route: true` → `OK`; missing TUN or `strict-route: false` → `WARN` |
-| **Red-Line** | **Clash DNS & Kill-Switch Config Audit** | Audits `clash-verge.yaml` for `dns.ipv6`, `respect-rules`, `nameserver`, `sniffer` (`enable` + `parse-pure-ip`), `Claude-US` group purity, Anthropic IP CIDR (`160.79.104.0/21`), `claude.exe`/`codex`/`ChatGPT` process regex & loopback/LAN ordering, and auxiliary domains (`claudemcpcontent.com`, `oaistatsig.com`, `openaimerge.com`) | Clean DNS, sniffer, pure US+`REJECT` `Claude-US`, and complete anti-leak rules → `OK`; missing `sniffer`/IP CIDR/process regex/auxiliary domains or rule ordering issues → `WARN`; missing key fields or unsupported lists → `UNKNOWN`; non-US/`DIRECT` inside `Claude-US` → `FAIL` |
+| **Red-Line** | **Clash DNS & Kill-Switch Config Audit** | Audits `clash-verge.yaml` for `dns.enable`, `enhanced-mode`, `fake-ip-filter-mode`, `dns.ipv6`, `respect-rules`, `nameserver`, conflicting protected-domain `nameserver-policy`, `sniffer` (`enable` + `parse-pure-ip`), lingering auto-test groups / provider health-checks, `Claude-US` group purity (with negative-pattern exclusions), Anthropic's 3 official inbound IP ranges (`160.79.104.0/23`, `153.61.224.0/22`, `2607:6bc0::/48`), `claude.exe`/`codex`/`ChatGPT` process regex & loopback/LAN ordering, and auxiliary domains (`claudemcpcontent.com`, `oaistatsig.com`, `openaimerge.com`) | Clean DNS, sniffer, pure US+`REJECT` `Claude-US`, and complete anti-leak rules → `OK`; missing `sniffer`/IP ranges/process regex/auxiliary domains, rule ordering issues, conflicting DNS policy, or auto-test groups → `WARN`; missing key fields or unsupported lists → `UNKNOWN`; non-US/`DIRECT`/info nodes inside `Claude-US` → `FAIL` |
 | **Red-Line** | **Windows Smart Multi-Homed DNS** | Reads `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DisableSmartNameResolution` | Value `1` → `OK`; unset or `0` → `WARN` |
 | **IP & Env** | **IP Geolocation, ASN Type & Proxy Flag** | Queries `ip-api.com` for the third-party egress IP for country/city, ASN, `hosting`, `mobile`, `proxy` | `proxy=true` → `FAIL`; `hosting=true` → `INFO`; residential/mobile → `OK` |
 | **IP & Env** | **Scamalytics Fraud Score** | Extracts `Fraud Score` from `https://scamalytics.com/ip/{ip}` | `<= 25` → `OK`; `26–60` → `WARN`; `> 60` → `FAIL`; rate-limited → `INFO` |
@@ -138,7 +138,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# Run unit tests (221 offline assertions)
+# Run unit tests (239 offline assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Launch WPF GUI
@@ -241,7 +241,7 @@ claude-env-guard/
 │       ├── Styles/Theme.xaml                             # Slate Dark UI theme
 │       ├── ViewModels/                                   # Commands, item & main ViewModels
 │       └── Views/                                        # MainWindow.xaml / .cs
-└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (221 unit + live E2E)
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (239 unit + live E2E)
 ```
 
 ---
@@ -249,7 +249,7 @@ claude-env-guard/
 ## Running Tests
 
 ```powershell
-# Offline unit tests (221 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
+# Offline unit tests (239 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Live end-to-end verification (hits live network endpoints + local headless Chrome)
