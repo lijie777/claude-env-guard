@@ -16,6 +16,12 @@
 
 > Startup runs 15 local and third-party checks. Only a manual official check contacts Claude services. WebRTC and UDP diagnostics are optional.
 
+**Probe routing in v1.5.2**
+
+Network probes require Clash Verge Rev on Windows in rule mode with TUN, auto-routing, strict routing and DNS interception enabled. The app reads the current Mihomo rules and the selected member of `Claude-US` over the local named pipe. It checks `no-resolve`, Fake-IP and HTTPS DNS policies bound to `#Claude-US` in the generated configuration. It never changes Clash settings or switches nodes.
+
+Checks with unconfirmed routes are skipped. For example, without matching rules, `ip-api.com` and `proxycheck.io` receive no requests. DNS comparisons can reuse the country from the same `bash.ws` client record only when its IP matches ipify. Browser subrequests, STUN and internal hostname lookups also require routing evidence. Keep internal names off public DNS. Manually launched Claude clients are outside the scope of this guard. The preflight cannot guarantee that the network or rules will stay unchanged.
+
 <p align="center">
   <img src="docs/assets/screenshot-main.png" alt="ClaudeEnvGuard Main Dashboard Screenshot" width="840" />
 </p>
@@ -138,7 +144,7 @@ Grab the latest release from [GitHub Latest Release](https://github.com/lijie777
 git clone https://github.com/lijie777/claude-env-guard.git
 cd claude-env-guard
 
-# Run unit tests (244 offline assertions)
+# Run unit tests (261 offline assertions)
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Launch WPF GUI
@@ -241,7 +247,7 @@ claude-env-guard/
 │       ├── Styles/Theme.xaml                             # Slate Dark UI theme
 │       ├── ViewModels/                                   # Commands, item & main ViewModels
 │       └── Views/                                        # MainWindow.xaml / .cs
-└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (244 unit + live E2E)
+└── tests/ClaudeEnvGuard.Tests/                           # Zero-NuGet test runner (261 unit + live E2E)
 ```
 
 ---
@@ -249,7 +255,7 @@ claude-env-guard/
 ## Running Tests
 
 ```powershell
-# Offline unit tests (244 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
+# Offline unit tests (261 assertions). Adapter tests use Windows PowerShell with mock commands and no elevation.
 dotnet run --project tests/ClaudeEnvGuard.Tests/ClaudeEnvGuard.Tests.csproj
 
 # Live end-to-end verification (hits live network endpoints + local headless Chrome)

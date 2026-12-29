@@ -11,6 +11,7 @@ namespace ClaudeEnvGuard.Views
         public MainWindow()
         {
             InitializeComponent();
+            Title = $"ClaudeEnvGuard v{typeof(MainWindow).Assembly.GetName().Version?.ToString(3)} — {Title}";
             _viewModel = new MainViewModel();
             DataContext = _viewModel;
             Loaded += async (_, _) => await _viewModel.RunQuickAsync();

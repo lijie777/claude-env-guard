@@ -24,6 +24,9 @@ namespace ClaudeEnvGuard.Core.Checks
 
         public string Id => "deep_webrtc";
         public string Title => "浏览器 WebRTC 与 ipleak.net DNS（深度）";
+
+        public static async Task<bool> CanOpenDefaultBrowserAsync() =>
+            (await ProbeRoutes.ReadAsync(CancellationToken.None).ConfigureAwait(false)).CoversBrowser(null);
         public CheckCategory Category => CheckCategory.RedLine;
 
         public CheckItemResult Inconclusive(string reason) => new()
@@ -67,6 +70,15 @@ namespace ClaudeEnvGuard.Core.Checks
             if (browserExe == null)
                 return Inconclusive("未找到本机 Chrome 或 Edge，无法完成浏览器检测");
 
+            var routes = await ProbeRoutes.ReadAsync(cancellationToken).ConfigureAwait(false);
+            if (!routes.CoversBrowser(Path.GetFileName(browserExe)))
+                return new CheckItemResult
+                {
+                    Id = Id, Title = Title, Category = Category, Status = CheckStatus.Info,
+                    Summary = "无法确认浏览器子请求和 WebRTC 均走 Claude-US，已跳过深度检测",
+                    Detail = EnvParsers.FormatEvidence("Mihomo 运行时分流规则", "未启动浏览器", "仅有 ipleak.net 域名规则无法覆盖动态子请求。")
+                };
+
             var port = GetFreeTcpPort();
             var tempDir = Path.Combine(Path.GetTempPath(), "ClaudeEnvGuard_CDP_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
@@ -77,7 +89,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 var psi = new ProcessStartInfo
                 {
                     FileName = browserExe,
-                    Arguments = $"--headless=new --disable-background-networking --disable-sync --disable-gpu --no-first-run --no-default-browser-check --remote-debugging-port={port} --user-data-dir=\"{tempDir}\" \"https://ipleak.net\"",
+                    Arguments = $"--headless=new --no-proxy-server --disable-background-networking --disable-sync --disable-gpu --no-first-run --no-default-browser-check --remote-debugging-port={port} --user-data-dir=\"{tempDir}\" \"https://ipleak.net\"",
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardOutput = true,

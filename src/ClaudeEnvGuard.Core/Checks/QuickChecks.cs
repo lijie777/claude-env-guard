@@ -23,21 +23,22 @@ namespace ClaudeEnvGuard.Core.Checks
     {
         public static readonly HttpClient Client = CreateClient();
 
-        internal static SocketsHttpHandler CreateHandler(bool local = false) => new()
+        internal static SocketsHttpHandler CreateHandler() => new()
         {
             UseCookies = false,
             AllowAutoRedirect = false,
             Credentials = null,
             DefaultProxyCredentials = null,
-            UseProxy = !local,
+            // Public checks use the verified TUN path. CDP and the controller stay local.
+            UseProxy = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
         };
 
         internal static HttpClient CreateClient(bool local = false)
         {
-            var handler = CreateHandler(local);
-            var client = new HttpClient(handler)
+            var handler = CreateHandler();
+            var client = new HttpClient(local ? handler : new ProbeRouteHandler(handler, ProbeRoutes.ReadAsync))
             {
                 Timeout = TimeSpan.FromSeconds(20)
             };
@@ -63,7 +64,7 @@ namespace ClaudeEnvGuard.Core.Checks
                         return ip.ToString();
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException || ex is JsonException) { }
+                catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException || ex is JsonException || ex is ProbeSkippedException) { }
             }
             return null;
         }
@@ -84,6 +85,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 {
                     throw;
                 }
+                catch (ProbeSkippedException) { throw; }
                 catch (Exception ex)
                 {
                     lastEx = ex;
@@ -348,6 +350,11 @@ namespace ClaudeEnvGuard.Core.Checks
                 observation = $"返回 IPv6 {ip6}";
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (ProbeSkippedException ex)
+            {
+                await localTask.ConfigureAwait(false);
+                return ex.Result(this);
+            }
             catch (OperationCanceledException)
             {
                 transportFailure = true;
@@ -496,6 +503,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 };
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (ProbeSkippedException ex) { return ex.Result(this); }
             catch (Exception ex)
             {
                 return new CheckItemResult
@@ -578,6 +586,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 };
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (ProbeSkippedException ex) { return ex.Result(this); }
             catch (Exception ex)
             {
                 return new CheckItemResult
@@ -640,6 +649,7 @@ namespace ClaudeEnvGuard.Core.Checks
                 };
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (ProbeSkippedException ex) { return ex.Result(this); }
             catch (Exception ex)
             {
                 return new CheckItemResult
@@ -828,6 +838,7 @@ namespace ClaudeEnvGuard.Core.Checks
                     {
                         using var resp = await SharedHttp.Client.GetAsync($"https://{i}.{testId}.bash.ws", pCts.Token).ConfigureAwait(false);
                     }
+                    catch (ProbeSkippedException) { throw; }
                     catch { }
                 });
                 await Task.WhenAll(probes).ConfigureAwait(false);
@@ -846,6 +857,8 @@ namespace ClaudeEnvGuard.Core.Checks
                 }
 
                 var expected = !string.IsNullOrWhiteSpace(context.CountryCode) ? context.CountryCode : context.ProxyCheckCountryCode;
+                var fromClient = string.IsNullOrWhiteSpace(expected);
+                if (fromClient) expected = EnvParsers.BashWsExitCountry(json, context.ExitIp);
                 var assess = EnvParsers.AssessDnsEntries(entries, expected);
 
                 context.DnsShortSummary = assess.ShortSummary;
@@ -858,12 +871,18 @@ namespace ClaudeEnvGuard.Core.Checks
                     Category = Category,
                     Status = assess.Status,
                     Summary = assess.Summary,
-                    Detail = assess.Detail,
+                    Detail = assess.Detail + (fromClient && expected != null
+                        ? $"\n出口国家码取自本轮 bash.ws 与 ipify 地址相同的客户端记录（{expected}），仅用于 DNS 比对。" : ""),
                     FixAction = fixAction,
                     FixLabel = fixAction != FixActionType.None ? "刷新多宿主 DNS 策略" : ""
                 };
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (ProbeSkippedException ex)
+            {
+                context.DnsShortSummary = "DNS 已跳过";
+                return ex.Result(this);
+            }
             catch (Exception ex)
             {
                 context.DnsShortSummary = "DNS 无法确认";
@@ -1088,6 +1107,9 @@ namespace ClaudeEnvGuard.Core.Checks
                         Summary = "内网域名指向官方服务，自动体检已跳过",
                         Detail = EnvParsers.FormatEvidence("InternalHost", "未查询", "官方域名仅按需检测。")
                     };
+                var routes = await ProbeRoutes.ReadAsync(cancellationToken).ConfigureAwait(false);
+                if (!routes.AllowsDns(host))
+                    return new ProbeSkippedException("内网 DNS").Result(this);
                 var dnsTask = Dns.GetHostAddressesAsync(host);
                 var timeoutTask = Task.Delay(TimeSpan.FromSeconds(4), cancellationToken);
                 var completed = await Task.WhenAny(dnsTask, timeoutTask).ConfigureAwait(false);
@@ -1246,9 +1268,16 @@ namespace ClaudeEnvGuard.Core.Checks
             };
 
             string? lastError = null;
+            bool attempted = false;
             foreach (var (host, port) in targets)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var routes = await ProbeRoutes.ReadAsync(cancellationToken).ConfigureAwait(false);
+                if (!routes.Allows(host, port, udp: true))
+                {
+                    continue;
+                }
+                attempted = true;
                 try
                 {
                     var (mappedIp, rttMs) = await ProbeStunAsync(host, port, cancellationToken).ConfigureAwait(false);
@@ -1313,6 +1342,7 @@ namespace ClaudeEnvGuard.Core.Checks
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            if (!attempted) return new ProbeSkippedException("UDP STUN 和 DNS").Result(this);
             return new CheckItemResult
             {
                 Id = Id,

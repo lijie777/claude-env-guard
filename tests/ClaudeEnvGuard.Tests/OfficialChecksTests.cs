@@ -48,13 +48,96 @@ namespace ClaudeEnvGuard.Tests
             }
         }
 
+        private static async Task TestProbeRoutesAsync()
+        {
+            const string tun = "{\"mode\":\"rule\",\"tun\":{\"enable\":true,\"auto-route\":true,\"strict-route\":true,\"dns-hijack\":[\"any:53\"]}}";
+            const string group = "{\"name\":\"Claude-US\",\"now\":\"US01\",\"udp\":true}";
+            const string rules = @"{""rules"":[
+                {""type"":""Domain"",""payload"":""blocked.ipify.org"",""proxy"":""DIRECT""},
+                {""type"":""Domain"",""payload"":""off.ipify.org"",""proxy"":""Claude-US"",""extra"":{""disabled"":true}},
+                {""type"":""Domain"",""payload"":""off.ipify.org"",""proxy"":""Other""},
+                {""type"":""ProcessNameRegex"",""payload"":""(?i)^claude\\.exe($|\\.)"",""proxy"":""Claude-US""},
+                {""type"":""DstPort"",""payload"":""3478"",""proxy"":""Claude-US""},
+                {""type"":""DomainSuffix"",""payload"":""ipify.org"",""proxy"":""Claude-US""},
+                {""type"":""DomainSuffix"",""payload"":""bash.ws"",""proxy"":""Claude-US""},
+                {""type"":""Match"",""payload"":"""",""proxy"":""Other""}]}";
+            var yaml = new[] { "dns:", "  enable: true", "  enhanced-mode: fake-ip", "  respect-rules: true",
+                "  nameserver-policy:", "    +.ipify.org: https://1.1.1.1/dns-query#Claude-US",
+                "    +.bash.ws: https://1.1.1.1/dns-query#Claude-US",
+                "    +.ipleak.net: https://1.1.1.1/dns-query#Claude-US",
+                "    +.ip-api.com: https://1.1.1.1/dns-query#Claude-US",
+                "    +.proxycheck.io: https://1.1.1.1/dns-query#Claude-US",
+                "    stun.cloudflare.com: https://1.1.1.1/dns-query#Claude-US" };
+            var routes = ProbeRoutes.Parse(tun, group, rules, yaml);
+            Assert(routes.Allows("api.ipify.org", 443) && routes.Allows("1.1234567.bash.ws", 443),
+                "Active Claude-US suffix covers baseline and generated DNS probes");
+            Assert(!routes.Allows("ip-api.com", 80) && !routes.Allows("proxycheck.io", 443),
+                "Claude CLI process rule does not authorize Guard reputation checks");
+            Assert(!routes.Allows("blocked.ipify.org", 443) && !routes.Allows("off.ipify.org", 443)
+                && !routes.Allows("badipify.org", 443), "First active rule and whole-label boundaries win");
+            Assert(!ProbeRoutes.Parse(tun.Replace("rule", "global"), group, rules, yaml).Allows("api.ipify.org", 443)
+                && !ProbeRoutes.Parse(tun.Replace("true", "false"), group, rules, yaml).Allows("api.ipify.org", 443)
+                && !ProbeRoutes.Parse(tun, group.Replace("US01", "DIRECT"), rules, yaml).Allows("api.ipify.org", 443),
+                "Global mode, disabled TUN and unusable group cannot authorize a probe");
+            Assert(!ProbeRoutes.Parse(tun, group, rules.Replace("DomainSuffix", "RuleSet"), yaml).Allows("api.ipify.org", 443),
+                "Unsupported earlier rules fail closed");
+            Assert(routes.Allows("stun.cloudflare.com", 3478, udp: true)
+                && !ProbeRoutes.Parse(tun, group.Replace("true", "false"), rules, yaml).Allows("stun.cloudflare.com", 3478, udp: true),
+                "UDP probes require both a route and UDP support");
+            Assert(!ProbeRoutes.Parse(tun, group, rules, Array.Empty<string>()).Allows("api.ipify.org", 443)
+                && !ProbeRoutes.Parse(tun, group, rules, yaml.Append("    api.ipify.org: https://1.1.1.1/dns-query#Claude-US2").ToArray())
+                    .Allows("api.ipify.org", 443), "Missing DNS policy or a conflicting exact override blocks a suffix");
+            var recorder = new ProbeRecorder();
+            using var client = new HttpClient(new ProbeRouteHandler(recorder, _ => Task.FromResult(routes)));
+            foreach (var url in new[] { "http://ip-api.com/json/", "https://proxycheck.io/v2/" })
+            {
+                bool skipped = false;
+                try { await client.GetStringAsync(url); }
+                catch (ProbeSkippedException ex) { skipped = ex.Message.Contains("Claude-US") && ex.Message.Contains("跳过"); }
+                Assert(skipped && recorder.Hosts.Count == 0, $"Unconfirmed {new Uri(url).Host} skipped before transport");
+            }
+            recorder.Samples.Enqueue("ok");
+            Assert(await client.GetStringAsync("https://api.ipify.org") == "ok" && recorder.Hosts.Count == 1,
+                "Confirmed probe reaches transport once");
+            var skippedOfficial = await new OfficialChecks(client).RunAsync(CancellationToken.None);
+            Assert(recorder.Hosts.Count == 1 && skippedOfficial.Items.All(item =>
+                item.Status == CheckStatus.Unknown && item.Summary.Contains("Claude-US")),
+                "Blocked official calls are visibly skipped and not treated as service failures");
+            Assert(!routes.CoversBrowser("chrome.exe"),
+                "An allowed page alone cannot authorize unknown WebRTC subrequests");
+            const string browserRule = @"{""rules"":[{""type"":""ProcessName"",""payload"":""chrome.exe"",""proxy"":""Claude-US""}]}";
+            var browser = ProbeRoutes.Parse(tun, group, browserRule, yaml);
+            Assert(browser.CoversBrowser("chrome.exe") && !browser.CoversBrowser("msedge.exe") && !browser.CoversBrowser(null),
+                "A browser process rule cannot authorize an unknown or different browser");
+            var routeCancellation = new CancellationTokenSource();
+            routeCancellation.Cancel();
+            try
+            {
+                await ProbeRoutes.ReadAsync(routeCancellation.Token);
+                Assert(false, "Cancellation must not be swallowed by the route guard");
+            }
+            catch (OperationCanceledException) { Assert(true, "Controller cancellation is propagated"); }
+            routeCancellation.Dispose();
+            var ipRule = rules.Replace(@"""type"":""Domain"",""payload"":""blocked.ipify.org""",
+                @"""type"":""IPCIDR"",""payload"":""127.0.0.0/8""");
+            Assert(!ProbeRoutes.Parse(tun, group, ipRule, yaml).Allows("api.ipify.org", 443) &&
+                ProbeRoutes.Parse(tun, group, ipRule, yaml.Concat(new[] { "rules:", "- IP-CIDR,127.0.0.0/8,DIRECT,no-resolve" }).ToArray()).Allows("api.ipify.org", 443),
+                "An earlier IP rule must have matching no-resolve evidence");
+            const string dnsJson = @"[{""type"":""ip"",""ip"":""203.0.113.10"",""country"":""us""},
+                {""type"":""dns"",""ip"":""198.51.100.1"",""country"":""jp""}]";
+            Assert(EnvParsers.BashWsExitCountry(dnsJson, "203.0.113.10") == "US" &&
+                EnvParsers.BashWsExitCountry(dnsJson, "198.51.100.1") == null &&
+                EnvParsers.BashWsExitCountry("invalid", "203.0.113.10") == null,
+                "DNS country fallback only accepts the exact baseline client IP, never a DNS resolver");
+        }
+
         private static async Task TestProbeIsolationAsync()
         {
+            await TestProbeRoutesAsync();
             using var handler = SharedHttp.CreateHandler();
-            using var local = SharedHttp.CreateHandler(local: true);
-            Assert(!handler.UseCookies && !handler.AllowAutoRedirect && handler.Credentials == null &&
-                handler.DefaultProxyCredentials == null && !local.UseProxy && !local.UseCookies && !local.AllowAutoRedirect,
-                "HTTP isolation disables cookies, redirects and automatic credentials");
+            Assert(!handler.UseProxy && !handler.UseCookies && !handler.AllowAutoRedirect && handler.Credentials == null &&
+                handler.DefaultProxyCredentials == null,
+                "Native TUN probes ignore environment/system proxies and never forward cookies or credentials");
             Assert(ProbeIsolation.IsLocalDebugger("ws://127.0.0.1:1234/devtools/page/test", 1234)
                 && !ProbeIsolation.IsLocalDebugger("ws://127.0.0.1:1235/devtools/page/test", 1234)
                 && !ProbeIsolation.IsLocalDebugger("ws://example.invalid:1234/other", 1234), "CDP remains on its own loopback port");

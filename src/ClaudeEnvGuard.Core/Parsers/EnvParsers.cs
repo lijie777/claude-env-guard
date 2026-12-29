@@ -122,6 +122,27 @@ namespace ClaudeEnvGuard.Core.Parsers
             return Math.Round((systemOffsetSeconds - targetOffsetSeconds) / 3600.0, 1);
         }
 
+        // Reputation probes can be skipped. Only reuse bash.ws's client row if it identifies the same exit.
+        internal static string? BashWsExitCountry(string json, string? exitIp)
+        {
+            if (!IPAddress.TryParse(exitIp, out var expected)) return null;
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                string? country = null;
+                foreach (var row in doc.RootElement.EnumerateArray())
+                {
+                    if (!row.TryGetProperty("type", out var type) || type.GetString() != "ip") continue;
+                    if (country != null || !row.TryGetProperty("ip", out var ip) ||
+                        !IPAddress.TryParse(ip.GetString(), out var actual) || !expected.Equals(actual) ||
+                        !row.TryGetProperty("country", out var code)) return null;
+                    country = code.GetString()?.ToUpperInvariant();
+                }
+                return country != null && Regex.IsMatch(country, @"^[A-Z]{2}$") ? country : null;
+            }
+            catch (Exception ex) when (ex is JsonException || ex is InvalidOperationException) { return null; }
+        }
+
         public static List<BashWsDnsEntry> ParseBashWsDnsJson(string json)
         {
             var list = new List<BashWsDnsEntry>();

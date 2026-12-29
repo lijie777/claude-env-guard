@@ -76,6 +76,16 @@ namespace ClaudeEnvGuard.Core.Checks
                     evidence.Add($"第 {i} 次 IP={ip} · loc={trace.Loc} · colo={trace.Colo}");
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (ProbeSkippedException ex)
+                {
+                    var apiResult = await apiTask.ConfigureAwait(false);
+                    var status = traces.Any(t => EnvParsers.IsUnsupportedRegion(t.Loc)) ? CheckStatus.Fail : CheckStatus.Unknown;
+                    return new OfficialResults(null, new[] {
+                        Item("cloudflare_trace", status, ex.Message, string.Join("\n", evidence), "未完成全部网页出口采样。"),
+                        apiResult,
+                        Item("egress_pool_stability", CheckStatus.Unknown, ex.Message, "样本不足", "无法确认出口稳定性。")
+                    });
+                }
                 catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException)
                 {
                     evidence.Add($"第 {i} 次 {ex.GetType().Name}");
@@ -121,6 +131,10 @@ namespace ClaudeEnvGuard.Core.Checks
                     "未认证 GET 仅检查端点响应。非预期响应需复测，不代表账号状态，也不能确认 API 出口 IP。");
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (ProbeSkippedException ex)
+            {
+                return Item("anthropic_api", CheckStatus.Unknown, ex.Message, "未发送 API 请求", "无法确认检测线路。");
+            }
             catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException)
             {
                 return Item("anthropic_api", CheckStatus.Fail, "无法连接 Anthropic API", ex.GetType().Name, "未收到 API 响应，请复测。");

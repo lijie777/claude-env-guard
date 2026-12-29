@@ -67,7 +67,7 @@ namespace ClaudeEnvGuard.ViewModels
         public AsyncRelayCommand RestoreBeijingTzCommand { get; }
         public RelayCommand CopyReportCommand { get; }
         public RelayCommand OpenClashCommand { get; }
-        public RelayCommand OpenIpLeakCommand { get; }
+        public AsyncRelayCommand OpenIpLeakCommand { get; }
         public RelayCommand ToggleExpandCommand { get; }
         public RelayCommand LaunchClaudeWebCommand { get; }
         public RelayCommand LaunchClaudeCliCommand { get; }
@@ -120,7 +120,11 @@ namespace ClaudeEnvGuard.ViewModels
                 var res = FixExecutor.OpenClashVerge();
                 ToastMessage = res.Message;
             });
-            OpenIpLeakCommand = new RelayCommand(_ => OpenUrl("https://ipleak.net"));
+            OpenIpLeakCommand = new AsyncRelayCommand(async _ =>
+            {
+                if (await DeepWebRtcCheck.CanOpenDefaultBrowserAsync()) OpenUrl("https://ipleak.net");
+                else ToastMessage = "无法确认默认浏览器的检测请求均走 Claude-US，已跳过打开 ipleak.net";
+            });
             ToggleExpandCommand = new RelayCommand(p =>
             {
                 if (p is CheckItemViewModel vm && vm.HasDetail)
@@ -364,9 +368,10 @@ namespace ClaudeEnvGuard.ViewModels
             var ct = _deepCts.Token;
 
             IsDeepRunning = true;
-            ToastMessage = "正在拉起本机无头浏览器访问 ipleak.net 实测 WebRTC 与浏览器 DNS（约 12 秒）...";
+            ToastMessage = "正在核对 Claude-US 分流，确认后再启动浏览器检测...";
 
             var deepVm = _itemMap["deep_webrtc"];
+            var hadBlock = deepVm.Status is CheckStatus.Fail or CheckStatus.Unknown;
             deepVm.Apply(new CheckItemResult
             {
                 Id = deepVm.Id, Title = deepVm.Title, Category = deepVm.Category,
@@ -390,6 +395,8 @@ namespace ClaudeEnvGuard.ViewModels
                 {
                     result = _deepWebRtcCheck.Inconclusive($"深度检测异常（{ex.GetType().Name}）");
                 }
+                if (hadBlock && result.Status == CheckStatus.Info)
+                    result = _deepWebRtcCheck.Inconclusive(result.Summary + "，上次异常仍需复测");
                 deepVm.Apply(result);
                 RefreshSummaryBanner(_lastContext, null);
                 ToastMessage = $"浏览器深度检测：{result.Summary}";

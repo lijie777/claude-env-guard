@@ -210,6 +210,10 @@ namespace ClaudeEnvGuard.Tests
             await vm.RunQuickAsync();
             Assert(Locked() && deep.Status == CheckStatus.Unknown, "Quick scan cannot clear a previous browser failure");
             deepResult = new TaskCompletionSource<CheckItemResult>();
+            deepResult.SetResult(new CheckItemResult { Status = CheckStatus.Info, Summary = "已跳过" });
+            await vm.RunDeepWebRtcAsync();
+            Assert(Locked() && deep.Status == CheckStatus.Unknown, "A route skip never clears an earlier WebRTC failure");
+            deepResult = new TaskCompletionSource<CheckItemResult>();
             deepResult.SetCanceled();
             await vm.RunDeepWebRtcAsync();
             Assert(Locked() && deep.Status == CheckStatus.Unknown && !vm.IsBusy && comparedIp == "203.0.113.2",
